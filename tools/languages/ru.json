@@ -2164,6 +2164,10 @@
   "SANDBOX": "ПЕСОЧНИЦА",
   "DOSH": "ДЕНЬГИ",
   "TOSS ONE": "БРОСИТЬ ПАЧКУ",
-  "STICK UP / DOWN: SIZE {0}": "СТИК ВВЕРХ / ВНИЗ: РАЗМЕР {0}"
+  "STICK UP / DOWN: SIZE {0}": "СТИК ВВЕРХ / ВНИЗ: РАЗМЕР {0}",
+  "SHELLS PER GRAB": "ПАТРОНОВ ЗА ХВАТ",
+  "RELOAD VIBRATION": "ВИБРАЦИЯ ПЕРЕЗАРЯДКИ",
+  "SHELL LOADING & VIBRATION": "ЗАРЯЖАНИЕ И ВИБРАЦИЯ",
+  "ALL": "ВСЕ"
  }
 }
