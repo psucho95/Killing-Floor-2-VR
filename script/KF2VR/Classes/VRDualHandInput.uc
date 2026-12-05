@@ -1656,12 +1656,12 @@ function UpdateHand(int Hand, float DeltaTime)
         // The trigger stops a shell reload; the owed cycle still withholds the shot.
         else if (Reloads != None && Reloads.StopShellReloadForCycle(W))
         { FireMode[Hand] = -1; Reloads.Pulse(1 << Hand, 0.08, 0.01); }
-        // Manual pump: no shot until the fore-end has been worked. A faint
-        // click says the press was heard; release has nothing to stop.
+        // Manual pump: no shot until the fore-end has been worked. A dull
+        // buzz says nothing is chambered; release has nothing to stop.
         else if (Reloads != None && Reloads.BlocksFire(W))
         {
             FireMode[Hand] = -1;
-            Reloads.Pulse(1 << Hand, 0.08, 0.01);
+            Reloads.DryFireBuzz(Hand);
         }
         // Button style is stock (R33): two different guns held take the
         // button's own automatic reload, exactly as X/A does.

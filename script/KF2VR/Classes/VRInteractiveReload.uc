@@ -58,6 +58,10 @@ var VRBreakAction BreakAction;
 var VRBreakShellBundle ShellBundle;
 var byte PouchReturnArmed;
 var int PouchRounds, PouchSeatedRounds;
+// SHELLS PER GRAB: after the first shell of a carried handful seats, the rest
+// go in one by one while the hand stays at the port (0 = not continuing).
+var float HandfulNext, NextDryFireBuzz;
+const HandfulInterval = 0.3;
 var VRM32Action M32Action;
 var VRReloadFinishAction FinishAction;
 var VRCylinderSession DualCylinders[2];
@@ -1746,8 +1750,21 @@ static function bool EmptyTriggerState(KFWeapon W)
 
 function PlayDryFire(KFWeapon W, int Mode)
 {
+    local VRWeaponRuntime R;
     if (W.WeaponDryFireSnd.Length > Mode) W.WeaponPlaySound(W.WeaponDryFireSnd[Mode]);
     else if (W.WeaponDryFireSnd.Length > 0) W.WeaponPlaySound(W.WeaponDryFireSnd[0]);
+    if (InputOwner != None && InputOwner.Inventory != None && InputOwner.Inventory.Registry != None)
+        R = InputOwner.Inventory.Registry.FindItem(W);
+    if (R != None) DryFireBuzz(R.PrimaryHand >= 0 ? R.PrimaryHand : R.SupportHand);
+}
+
+// Trigger with nothing chambered: a dull buzz in the trigger hand, at most
+// one every 0.35 s however often the trigger is pulled.
+function DryFireBuzz(int Hand)
+{
+    if (Hand < 0 || Hand > 1 || Now() < NextDryFireBuzz) return;
+    NextDryFireBuzz = Now() + 0.35;
+    class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.DryFire, 1 << Hand);
 }
 
 // A pending lock holds rounds behind a locked-back slide. An emptied gun is
@@ -2363,7 +2380,7 @@ function bool HandFree(int Hand, bool bAllowSupport)
 
 function Pulse(int Mask, float Strength, float Duration)
 {
-    Bridge.QueueHandHaptic(Mask, Strength, Duration);
+    Bridge.QueueReloadHaptic(Mask, Strength, Duration);
 }
 
 function QueuePulse(int Mask, float Strength, float Duration, float Delay)
@@ -4607,7 +4624,7 @@ function Begin(VRWeaponRuntime R, int Hand, optional bool bEmptyEject, optional 
     bOpenBolt = false;
     bLoadedHidden = false; bSpareHidden = false; bFeedHidden = false;
     Credits = 0; HandMode = 0; bInZone = false; ZoneStep = 0; bPulledBack = false; RackPull = 0;
-    PouchRounds = 0; PouchSeatedRounds = 0;
+    PouchRounds = 0; PouchSeatedRounds = 0; HandfulNext = 0;
     bSeated = false; SeatedAt = 0; DropStart = 0;
     ClearReleasedProps();
     CarryMotion.Reset();
@@ -5505,6 +5522,7 @@ function UpdateHand()
             }
             if (TryReturnPouchAmmo()) break;
             SampleCarryThrow(Hand);
+            if (UpdateHandful(bGrip)) break;
             UpdateInsertion(!bGrip);
             break;
         case 4:
@@ -5623,6 +5641,7 @@ function UpdateHand()
 function TakeAmmo(int Hand, optional bool bRecovered)
 {
     if (Gun == None || Bridge.PouchAmmoPending()) return;
+    HandfulNext = 0;
     PouchReturnArmed = byte(bRecovered);
     CarriedAmmoInHand = AmmoInHand;
     CarriedAmmoInHandQ = AmmoInHandQ;
@@ -5638,7 +5657,7 @@ function TakeAmmo(int Hand, optional bool bRecovered)
     if (!bRecoveredMagazineSession && !bLoadedBowCarry && !bCylinderRetainedOnly)
     {
         if (ShellBundle.Count > 0) PouchRounds = ShellBundle.Count;
-        else if (bShells) PouchRounds = 1;
+        else if (bShells) PouchRounds = HandfulRounds();
         else if (BreakAction.Gun == Gun && BreakAction.bClip && BreakAction.BeltPath == None
             && (!BreakAction.bCylinder || BreakAction.bSpeedloader)
             && class'VRBreakCatalog'.default.Profiles[class'VRBreakCatalog'.static.FindClass(Gun.Class)].DropBone == '') PouchRounds = Max(BreakAction.RequiredShells - BreakAction.SeatedShells, 0);
@@ -5682,6 +5701,52 @@ function bool CatchFreshMagazine(int Hand)
     Dropped.Take(I);
     Pulse(1 << Hand, 0.35, 0.02);
     Audio.EmitCue(7, Bridge.Hands[Hand].Position);
+    return true;
+}
+
+// Rounds the stock tube reload still takes, less those already credited.
+function int HandfulSpace()
+{
+    return (Gun.bInfiniteSpareAmmo ? Gun.MagazineCapacity[0] - Gun.AmmoCount[0] : Gun.ReloadAmountLeft)
+        - (bAmmoStepPaid ? 1 : 0) - Credits;
+}
+
+// SHELLS PER GRAB (tube loaders): one grab carries 1, 4 or ALL that fit. The
+// M32, a pump's first shell into the port and the M4's open-bolt first shell
+// stay single: their next step needs the loading hand or a closed action.
+function int HandfulRounds()
+{
+    local int Space;
+    if (Gun.Class == class'KFWeap_GrenadeLauncher_M32' || bPumpFirstShell || BreakAction.Gun == Gun
+        || (Gun.Class == class'KFWeap_Shotgun_M4' && Left(string(InsertAnim), 17) ~= "Reload_Open_Shell")) return 1;
+    Space = HandfulSpace();
+    if (Bridge.ShellsPerGrab == 1 || Bridge.ShellsPerGrab == 4) Space = Min(Space, Bridge.ShellsPerGrab);
+    return Max(Space, 1);
+}
+
+// A seated handful shell: the rest stay in the hand. They go in while it
+// stays at the port; letting go is the ordinary carried-ammo release.
+function ContinueHandful()
+{
+    PouchRounds -= 1;
+    HandfulNext = Now() + HandfulInterval;
+    InsertGuide.Reset();
+    bGuidedInsert = false;
+    GuideProgress = 0;
+    CarryMotion.Begin(RackLocalPosition(Bridge.Hands[OffHand()].Position), Now());
+    HandMode = 1;
+    if (!GripDown(OffHand())) DropHand(true, HeldLocation(), HeldQuat());
+}
+
+// Each handful round goes through Seat (stock credits, gates and timers).
+// Returns true when the handful owns this carry sample.
+function bool UpdateHandful(bool bGrip)
+{
+    if (HandfulNext <= 0 || !bShells || PouchRounds <= 0) return false;
+    if (!bGrip) { DropHand(true, HeldLocation(), HeldQuat()); return true; }
+    if (Now() >= HandfulNext && VSize(HeldLocation() - AmmoTarget()) <= SnapRadius * MagnetScale() * 1.5
+        && NeedsAmmo())
+        Seat();
     return true;
 }
 
@@ -6074,6 +6139,13 @@ function Seat()
     // AS2 VRReload InsertAmmo: 0.1 s at 0.5 in the inserting hand.
     Pulse(1 << OffHand(), 0.5, 0.1);
     Pulse(1 << GunHand, 0.35, 0.03);
+    if (bActive && bShells && BreakAction.Gun != Gun && Gun.Class != class'KFWeap_GrenadeLauncher_M32')
+    {
+        if (HandfulSpace() <= 0)
+            class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.TubeFull, 3);
+        if (HandMode == 2 && PouchRounds > 1) ContinueHandful();
+        else HandfulNext = 0;
+    }
     `log("KF2VR_INTERACTIVE_RELOAD phase=seat weapon=" $ Gun.Class @ "credits=" $ Credits
         @ "elapsed=" $ (Now() - SessionStart));
 }
@@ -6308,8 +6380,11 @@ function Rack(optional bool bReleaseButton, optional bool bBodyAction)
     }
     // The slide slams home under the gun hand's thumb: a sharp beat there,
     // and only a rack also works the off hand.
+    // A pump that closes on a round says so; an empty stroke is weak.
     if (!bBodyAction) class'VRMechanismHaptics'.static.Emit(Bridge,
-        class'VRPumpCatalog'.static.PumpAction(Gun) ? class'VRMechanismHaptics'.const.PumpForward : class'VRMechanismHaptics'.const.SlideForward,
+        class'VRPumpCatalog'.static.PumpAction(Gun)
+            ? (Gun.HasAmmo(0) ? class'VRMechanismHaptics'.const.Chambered : class'VRMechanismHaptics'.const.EmptyStroke)
+            : class'VRMechanismHaptics'.const.SlideForward,
         bReleaseButton ? (1 << GunHand) : 3);
     ResumeStock();
     // AS2's slide handle is also a grip (isUsedAsGrip): a hand still holding

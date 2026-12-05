@@ -151,6 +151,11 @@ function BeforeAnimation(KFWeapon W, name Sequence)
         {
             R.bManualPumpPending = class'VRPumpCatalog'.static.ShotOwesCycle(W, Sequence);
             if (W == Gun) { bNeedsPump = R.bManualPumpPending; bPulledBack = false; }
+            // A pump or lever that now owes its cycle: two ticks in the hand
+            // that works it.
+            if (R.bManualPumpPending && (class'VRPumpCatalog'.static.PumpAction(W) || class'VRPumpCatalog'.static.IsLever(W))
+                && CycleTickHand(R) >= 0)
+                class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.CycleOwed, 1 << CycleTickHand(R));
         }
     }
     if (W == None || W != Gun) return;
@@ -163,6 +168,14 @@ function BeforeAnimation(KFWeapon W, name Sequence)
     MutedNode = N;
     bMutedSaved = N.bNoNotifies;
     N.bNoNotifies = true;
+}
+
+// The hand on the fore-end, else the hand holding the gun.
+function int CycleTickHand(VRWeaponRuntime R)
+{
+    if (R.PrimaryHand < 0) return R.SupportHand;
+    if (Owner.InputOwner.Inventory.Registry.GetSupport(1 - R.PrimaryHand) == R) return 1 - R.PrimaryHand;
+    return R.PrimaryHand;
 }
 
 function RestoreFireClip()
@@ -943,8 +956,10 @@ function Pumped()
     bLiveEjectPending = false;
     if (Runtime != None) Runtime.bManualPumpPending = false;
     Gun.ANIMNOTIFY_EnableAdditiveBob();
-    // The forward lock is the strongest cue of the action: both hands, full.
-    class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.PumpForward, Carried() ? (1 << GunHand) : 3);
+    // The forward lock is the strongest cue of the action when it chambers a
+    // round; closing on an empty tube is a weak beat.
+    class'VRMechanismHaptics'.static.Emit(Bridge, Gun.HasAmmo(0) ? class'VRMechanismHaptics'.const.Chambered
+        : class'VRMechanismHaptics'.const.EmptyStroke, Carried() ? (1 << GunHand) : 3);
 }
 
 // After placement (VRInteractiveReload.PlaceVisuals): hold every part at its

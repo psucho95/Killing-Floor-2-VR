@@ -1389,6 +1389,58 @@
    "applies": "live"
   },
   {
+   "key": "ShellsPerGrab",
+   "store": "hands",
+   "category": "Hands & Weapons",
+   "group": "Reloads",
+   "depth": "customize",
+   "label": "Shells per grab",
+   "help": "Shells one pouch grab carries for tube-fed shotguns and lever rifles. Hold your hand at the loading port and they go in one by one.",
+   "owner": "player",
+   "kind": "choice",
+   "choices": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "4",
+     "4"
+    ],
+    [
+     "0",
+     "All"
+    ]
+   ],
+   "requires": [
+    [
+     "bInteractiveReloads",
+     [
+      true
+     ]
+    ]
+   ],
+   "requires_reason": "Only with Manual or Realistic reloads",
+   "applies": "live"
+  },
+  {
+   "key": "ReloadVibration",
+   "store": "hands",
+   "category": "Hands & Weapons",
+   "group": "Reloads",
+   "depth": "customize",
+   "label": "Reload vibration",
+   "help": "Strength of the pulses from pumps, levers, slides, bolts and reloads. 0% turns them off.",
+   "owner": "player",
+   "kind": "number",
+   "min": 0,
+   "max": 200,
+   "step": 10,
+   "scale": 100,
+   "unit": "%",
+   "applies": "live"
+  },
+  {
    "key": "bKeepChamberedRound",
    "store": "hands",
    "category": "Hands & Weapons",

@@ -27,6 +27,7 @@ var bool bObservedStockLeverOpen;
 var int StockLeverReloadRevision;
 var float AutoCycleAt, AutoCycleFrom;
 var VRLeverIntent PrimaryIntent;
+var float LeverSnap;
 
 function bool LeverAction() { return Cycle != None && Cycle.Bones[0] == 'RW_Finger_Lever'; }
 
@@ -37,6 +38,13 @@ static function bool PrimaryGripOnly(KFWeapon W)
     return W != None && (W.Class == class'KFWeap_Rifle_Winchester1894'
         || W.Class == class'KFWeap_Rifle_CenterfireMB464'
         || W.Class == class'KFWeap_Rifle_FrostShotgunAxe');
+}
+
+// These levers are worked by the trigger hand.
+function int CycleTickHand(VRWeaponRuntime R)
+{
+    if (PrimaryGripOnly(R.Item) && R.PrimaryHand >= 0) return R.PrimaryHand;
+    return super.CycleTickHand(R);
 }
 
 function bool ReadyCycleAllowed()
@@ -457,6 +465,13 @@ function UpdateHand()
     }
     if (!bGrip) { CancelHand(Hand); return; }
     Amount = Cycle.ProjectGrab(HandLocal);
+    // A lever past LeverSnap of its throw finishes the stroke by itself: it
+    // flies open, then stays open until the hand is LeverSnap back, and shuts.
+    if (LeverAction())
+    {
+        if (!bOpened) { if (Amount >= LeverSnap) Amount = 1; }
+        else Amount = Amount <= 1 - LeverSnap ? 0.0 : 1.0;
+    }
     // A lever reaches its stops by feel, as a slide's 0.9 rack does.
     // The spent case leaves as the action opens, not on the stock clock. A
     // refused live-round debit leaves the action unopened until it is accepted.
@@ -469,7 +484,8 @@ function UpdateHand()
             PlayList(class'VRCycleCatalog'.default.Profiles[CycleProfile].Open, P);
             if (class'VRCycleCatalog'.default.Profiles[CycleProfile].Eject != "")
                 PlayList(class'VRCycleCatalog'.default.Profiles[CycleProfile].Eject, P);
-            class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.BoltRear, 3);
+            class'VRMechanismHaptics'.static.Emit(Bridge, LeverAction() ? class'VRMechanismHaptics'.const.LeverOpen
+                : class'VRMechanismHaptics'.const.BoltRear, 3);
         }
         bOpenCued = true; bCloseCued = false;
     }
@@ -565,7 +581,9 @@ function Pumped()
         { Runtime.LeverCycleAmount = 0; Runtime.bLeverCycleOpen = false; }
     }
     Gun.ANIMNOTIFY_EnableAdditiveBob();
-    class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.BoltClose, 3);
+    // Closing on a round is strong and distinct; closing on nothing is weak.
+    class'VRMechanismHaptics'.static.Emit(Bridge, Gun.HasAmmo(0) ? class'VRMechanismHaptics'.const.Chambered
+        : class'VRMechanismHaptics'.const.EmptyStroke, 3);
 }
 
 // After placement: the action held where the hand left it along its throw.
@@ -610,4 +628,5 @@ function PlaceVisuals()
 defaultproperties
 {
     Radius=12
+    LeverSnap=0.6
 }

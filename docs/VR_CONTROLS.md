@@ -743,6 +743,17 @@ preserves an explicit player choice. Button reloads use stock empty-trigger beha
 X/A reloads only that hand's gun. With the other hand busy, X/A still drops the
 magazine; the new one is taken once a hand is free. X/A releases only a slide
 locked back; a closed slide or a bolt without hold-open needs a hand rack.
+**RELOADS > SHELL LOADING & VIBRATION** (this page also holds RESET RELOADS):
+**SHELLS PER GRAB** (physical reloads; 1 / 4 / ALL, default ALL) sets how many
+shells one pouch grab carries for tube-fed shotguns and lever rifles (not the M32),
+capped by the free tube space and your reserve. Insert the first shell as usual;
+while the hand stays at the loading port the rest go in one every 0.3 s, each
+with a click and a tick in both hands, and a double pulse when the tube is full.
+Moving the hand away keeps the rest; letting go drops or returns them as any
+carried ammo. **RELOAD VIBRATION** (0-200%, default 100%) scales every action
+and reload pulse: a spent pump or lever ticks twice in the hand that works it, an
+empty trigger buzzes, and a stroke that chambers a round feels strong while an
+empty one is weak. A lever moved past 60% of its throw finishes the stroke itself.
 With free-hand physical reloads, the .500, Buckshot and Rhino open without
 automatically emptying. Tilt backward to eject; no extractor-stem tap or target
 circle is required. Stock animation timers stay paused through physical phases.

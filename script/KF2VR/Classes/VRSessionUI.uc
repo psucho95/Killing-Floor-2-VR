@@ -92,8 +92,8 @@ var int NativeMenuTransitionEpoch;
 var bool bCalibrationPending;
 var int PendingCalibrationPage, PendingCalibrationEpoch;
 var float PendingCalibrationUntil;
-var int PageParents[56];
-var byte PageParentValid[56];
+var int PageParents[57];
+var byte PageParentValid[57];
 var array<string> MatchMaps;
 var int MapListPage, ResetTarget;
 
@@ -150,7 +150,8 @@ const PAGE_GLOW_COLOR = 52;
 const PAGE_GLOW_ADVANCED = 53;
 const PAGE_GRIP = 54;
 const PAGE_MELEE = 55;
-const PAGE_COUNT = 56;
+const PAGE_RELOAD_FEEL = 56;
+const PAGE_COUNT = 57;
 
 enum MenuAction
 {
@@ -164,7 +165,7 @@ enum MenuAction
     MA_AutoReturn, MA_ReturnSeconds, MA_SightMode, MA_AimAssist, MA_LaserOrigin,
     MA_AimStrength, MA_AimTolerance, MA_AimMinRange, MA_AimMaxRange,
     MA_ComfortPreset, MA_GripPreset, MA_Focus, MA_FocusSpeed, MA_Posture, MA_GunAngle, MA_GraphicsPreset, MA_Gore, MA_AudioLevel, MA_AudioOption, MA_Mic, MA_ResetCategory, MA_MirrorHands, MA_Haptics, MA_Cinematic, MA_Stock, MA_Dlss, MA_Sharpen, MA_GraphicsEffect, MA_FadeTime, MA_Physics, MA_ShadowTuning, MA_Training,
-    MA_GlowColor, MA_GlowChannel, MA_GlowPreset, MA_GlowDefault, MA_LaserSize, MA_LaserSmallDot, MA_AmmoPreset, MA_HudPreset
+    MA_GlowColor, MA_GlowChannel, MA_GlowPreset, MA_GlowDefault, MA_LaserSize, MA_LaserSmallDot, MA_AmmoPreset, MA_HudPreset, MA_ShellsPerGrab
 };
 
 struct MenuRow
@@ -937,6 +938,8 @@ function float HandValue(name Key)
         case 'bReloadStopsSprint': return int(Hands != None ? Hands.bReloadStopsSprint : C.default.bReloadStopsSprint);
         case 'bEmptyTriggerReloads': return int(Hands != None ? Hands.bEmptyTriggerReloads : C.default.bEmptyTriggerReloads);
         case 'ReloadPreset': return (Hands != None ? Hands.ReloadPreset : C.default.ReloadPreset);
+        case 'ShellsPerGrab': return (Hands != None ? Hands.ShellsPerGrab : C.default.ShellsPerGrab);
+        case 'ReloadVibration': return (Hands != None ? Hands.ReloadHapticScale() : (C.default.bReloadVibrationSet ? FClamp(C.default.ReloadVibration, 0, 2) : 1.0));
         case 'bZedGrabEnabled': return int(Hands != None ? Hands.bZedGrabEnabled : C.default.bZedGrabEnabled);
         case 'bExperimentalInteractions': return int(Hands != None ? Hands.bExperimentalInteractions : C.default.bExperimentalInteractions);
         case 'bExperimentalFeatures': return int(Hands != None ? Hands.bExperimentalFeatures : C.default.bExperimentalFeatures);
@@ -1085,6 +1088,16 @@ function SetHandValue(name Key, float Value)
             if (Hands != None) Hands.bEmptyTriggerReloads = Value != 0;
             else C.default.bEmptyTriggerReloads = Value != 0;
             break;
+        case 'ShellsPerGrab':
+            if (Hands != None) Hands.ShellsPerGrab = int(Value);
+            else C.default.ShellsPerGrab = int(Value);
+            break;
+        case 'ReloadVibration':
+            // Whole 10% steps; summed float steps must not drift.
+            Value = FClamp(Round(Value * 10) / 10.0, 0, 2);
+            if (Hands != None) { Hands.ReloadVibration = Value; Hands.bReloadVibrationSet = true; }
+            else { C.default.ReloadVibration = Value; C.default.bReloadVibrationSet = true; }
+            break;
         case 'bZedGrabEnabled':
             if (Hands != None) { Hands.bZedGrabEnabled = Value != 0; Hands.ZedGrabSettingsRevision = 1; }
             else { C.default.bZedGrabEnabled = Value != 0; C.default.ZedGrabSettingsRevision = 1; }
@@ -1206,6 +1219,16 @@ function SavePreferences()
     // Saving a panel, render scale or match option must not reapply hand defaults.
     SaveConfig();
     Notice = "SAVED / Changes apply immediately.";
+}
+
+function string ShellsPerGrabLabel()
+{
+    switch (int(HandValue('ShellsPerGrab')))
+    {
+        case 1: return "1";
+        case 4: return "4";
+    }
+    return "ALL";
 }
 
 function string OnOff(name Key)
@@ -1465,8 +1488,18 @@ function BuildMenuRows()
             AddNext("PERK RELOAD ASSIST: " $ OnOff('bPerkReloadMagnet'), MA_HandToggle, 0, 1, 'bPerkReloadMagnet');
         }
         else AddNext("BUTTON: X / A RELOADS; THE GUN CYCLES ITSELF", MA_None, 0, 4);
-        AddRow(8, "RESET RELOADS", MA_ResetCategory, PAGE_RELOAD_CUSTOMIZE, 3);
+        // Every row is taken: shell loading, vibration and the reset live one
+        // page down.
+        AddRow(8, "SHELL LOADING & VIBRATION", MA_Page, PAGE_RELOAD_FEEL);
         AddBack(PAGE_HANDS_ADVANCED);
+        break;
+    case PAGE_RELOAD_FEEL:
+        NextRow = 0;
+        if (HandValue('bInteractiveReloads') != 0)
+            AddNext("SHELLS PER GRAB: " $ ShellsPerGrabLabel(), MA_ShellsPerGrab, 0, 1);
+        AddNext("RELOAD VIBRATION: " $ int(HandValue('ReloadVibration') * 100 + 0.5) $ "%", MA_FadeTime, 10, 5, 'ReloadVibration');
+        AddRow(8, "RESET RELOADS", MA_ResetCategory, PAGE_RELOAD_CUSTOMIZE, 3);
+        AddBack(PAGE_RELOAD_CUSTOMIZE);
         break;
     case PAGE_AMMO:
         AddRow(0, "AMMO RULES: " $ AmmoPresetLabel(), MA_AmmoPreset, 0, 1);
@@ -1988,6 +2021,7 @@ function ResetCategory(int Target)
         SetHandValue('bGrabReleasesMagazine', 1);
         SetHandValue('bKeepChamberedRound', 0); SetHandValue('bLoseReloadAmmo', 0);
         SetHandValue('bRecoverMagazineAmmo', 0);
+        SetHandValue('ShellsPerGrab', 0); SetHandValue('ReloadVibration', 1);
         bApplyingReloadPreset = false;
         ApplyReloadPreset(0);
         Notice = "SAVED / Reloads reset to BUTTON.";
@@ -2117,6 +2151,7 @@ function SetPage(int NextPage, optional bool bRememberParent)
     Notice = "Point and release trigger to select. Changes save immediately.";
     if (Page == PAGE_LOCOMOTION) Notice = "Click the movement stick to sprint or cancel a teleport. Click the other stick to weld a door or open the movement wheel.";
     if (Page == PAGE_INTERACTION) Notice = "Your dominant hand draws first and sets the HUD side. Y / B still work per hand.";
+    if (Page == PAGE_RELOAD_FEEL) Notice = "SHELLS PER GRAB: rounds one pouch grab carries; hold them at the port to load. VIBRATION scales action and reload pulses.";
     if (Page == PAGE_RELOAD_CUSTOMIZE) Notice = "MANUAL and REALISTIC turn MANUAL RELOADING on; BUTTON turns it off. Change a switch and the mode shows CUSTOM.";
     if (Page == PAGE_GRIP) Notice = "MIXED: the gun stays in hand until you drop it; the support hand holds while you squeeze.";
     if (Page == PAGE_DROPS) Notice = "Hold grip mode: release to throw. Squeeze a free hand to catch.";
@@ -2479,6 +2514,10 @@ function ActivateRow(int Row)
     {
     case MA_Physics: class'VRGraphicsMenu'.static.TogglePhysics(PC, Selected.Argument); return;
     case MA_FadeTime: SetHandValue(Selected.Preference, HandValue(Selected.Preference) + Selected.Argument * 0.01); return;
+    // 1 -> 4 -> ALL (0) -> 1.
+    case MA_ShellsPerGrab:
+        Index = int(HandValue('ShellsPerGrab'));
+        SetHandValue('ShellsPerGrab', Index == 1 ? 4 : (Index == 4 ? 0 : 1)); return;
     case MA_GraphicsEffect:
         class'VRGraphicsMenu'.static.ToggleEffect(PC, Selected.Argument);
         if (Selected.Argument == 2) bBileSplatter = !bBileSplatter;
@@ -2702,6 +2741,7 @@ function string PageTitle()
         case PAGE_COMFORT_ADVANCED: return "CUSTOMIZE COMFORT";
         case PAGE_HANDS_ADVANCED: return "CUSTOMIZE HANDS & WEAPONS";
         case PAGE_RELOAD_CUSTOMIZE: return "CUSTOMIZE / RELOADS";
+        case PAGE_RELOAD_FEEL: return "RELOADS / SHELL LOADING & VIBRATION";
         case PAGE_AIM_ADVANCED: return "CUSTOMIZE / AIM";
         case PAGE_GRIP: return "CUSTOMIZE / GRIP";
         case PAGE_MELEE: return "CUSTOMIZE / MELEE";

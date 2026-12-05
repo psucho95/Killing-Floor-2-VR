@@ -561,6 +561,13 @@ var config bool bReloadStopsSprint;
 // this choice; button reloads retain stock empty-trigger behavior.
 var config bool bEmptyTriggerReloads;
 var config bool bUnlockDeferredReloads;
+// SHELLS PER GRAB (tube loaders): rounds one pouch grab carries; 0 = ALL
+// that fit (the unset value), else 1 or 4.
+var config int ShellsPerGrab;
+// RELOAD VIBRATION: 0..2 scale on mechanism/reload pulses. The SDK does not
+// import config defaults, so an unset value (flag off) reads as 100%.
+var config float ReloadVibration;
+var config bool bReloadVibrationSet;
 // Per-weapon sight references converge the shot direction at 20m. Profiles
 // with no iron/optical aiming convention explicitly retain literal bore aim.
 var config bool bSightLineConvergence;
@@ -690,6 +697,22 @@ simulated function QueueHandHaptic(int Mask, float Strength, float Duration)
         NativeRightHapticDuration = FMax(NativeRightHapticDuration, Duration);
     }
     NativeHandHapticMask = NativeHandHapticMask | Mask;
+}
+
+simulated function float ReloadHapticScale()
+{
+    return bReloadVibrationSet ? FClamp(ReloadVibration, 0, 2) : 1.0;
+}
+
+// Mechanism and reload pulses, scaled by RELOAD VIBRATION. Above 100% the
+// strength saturates, so the beat also lengthens (up to 1.5x).
+simulated function QueueReloadHaptic(int Mask, float Strength, float Duration)
+{
+    local float S;
+    S = ReloadHapticScale();
+    if (S <= 0) return;
+    if (S > 1) Duration *= FMin(S, 1.5);
+    QueueHandHaptic(Mask, FMin(Strength * S, 1), FMin(Duration, 1));
 }
 
 simulated function int ReloadAudioHookGate()
@@ -1429,6 +1452,8 @@ simulated function CopyPreferencesTo(class<VRHandsBridge> To)
     To.default.bPerkReloadMagnet = bPerkReloadMagnet; To.default.bReloadStopsSprint = bReloadStopsSprint;
     To.default.bEmptyTriggerReloads = bEmptyTriggerReloads;
     To.default.bUnlockDeferredReloads = bUnlockDeferredReloads;
+    To.default.ShellsPerGrab = ShellsPerGrab; To.default.ReloadVibration = ReloadVibration;
+    To.default.bReloadVibrationSet = bReloadVibrationSet;
     To.default.bSightLineConvergence = bSightLineConvergence; To.default.bSightPointAim = bSightPointAim;
     To.default.BodySlotOffsets = BodySlotOffsets; To.default.BodyHolsterOffsets = BodyHolsterOffsets;
     To.default.AmmoPouchAdjustment = AmmoPouchAdjustment; To.default.SelectorFavorites = SelectorFavorites;
@@ -1538,6 +1563,8 @@ static function CopyDefaultPreferencesTo(class<VRHandsBridge> To)
     To.default.bReloadStopsSprint = default.bReloadStopsSprint;
     To.default.bEmptyTriggerReloads = default.bEmptyTriggerReloads;
     To.default.bUnlockDeferredReloads = default.bUnlockDeferredReloads;
+    To.default.ShellsPerGrab = default.ShellsPerGrab; To.default.ReloadVibration = default.ReloadVibration;
+    To.default.bReloadVibrationSet = default.bReloadVibrationSet;
     To.default.bSightLineConvergence = default.bSightLineConvergence;
     To.default.bSightPointAim = default.bSightPointAim; To.default.BodySlotOffsets = default.BodySlotOffsets;
     To.default.BodyHolsterOffsets = default.BodyHolsterOffsets;
