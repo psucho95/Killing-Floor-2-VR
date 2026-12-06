@@ -307,8 +307,8 @@ pistol per trigger.
 
 Squares run five across and four down: carried weapons in wheel order, then
 EMPTY HAND, DROP (that hand's gun), DOSH, SHARE GEAR (with world weapon drops
-on), MIC, and the hand calibration pages GUN FIT, PLAYER FIT and MENU POSITION
-(plus PRACTICE and ARMORY while practice runs, SANDBOX while the sandbox does).
+on), MIC, and GUN FIT (plus PRACTICE and ARMORY while practice runs, SANDBOX
+while the sandbox does). PLAYER FIT and MENU POSITION open from the VR menu.
 A page opens on the choosing hand exactly as the VR menu opens it (a shared
 grid gives up the other hand); its BACK rows return to the grid. A longer list
 pages: the last square is `>> PAGE n/N`. Each weapon square shows its
@@ -1027,6 +1027,22 @@ No mutate commands are required during normal headset play.
      bullseye preview and active weapon bore sightlines rendered downrange.
    - **PLAYER / HUD**: Navigates to player baseline and HUD calibration.
    - **MENU PLACEMENT**: Navigates to spatial menu geometry adjustments.
+   - **Square panel (grid mode)**: GUN FIT from the grid or the VR menu opens as
+     one square panel instead of the two columns. Point with either hand and
+     pull/release that trigger: PITCH -/+, YAW -/+, ROLL -/+, RESET GUN FIT,
+     TARGET 5/10/20 M, CLOSE. The pointed button's one-line description shows
+     below; the held gun draws a red laser from its muzzle along the shot.
+     **Gesture**: grip the held gun's barrel or fore-end with the other hand and
+     turn it; the aim offset follows (degrees shown live) and is saved on release.
+     The classic wheel keeps the two-column page.
+
+**Grab-to-place** (VR menu > GRAPHICS & HUD > CALIBRATE MENU, WATCH & AMMO
+COUNTER): PLACE MENU / PLACE AMMO COUNTER / PLACE WATCH highlight the item
+(yellow; green while held) with a small hint panel. Grip it with the free hand
+(the watch: the gun hand; the menu is out of reach, so any squeeze holds it at
+the end of the ray: aim, push or pull), move it (the watch also turns) and let
+go to set. Stick up/down = size. Trigger or Y/B = done. Values clamp to the
+FINE TUNE ranges and save on release; the FINE TUNE rows keep the +/- pages.
 
 2. **Page 2: Player Baseline & Wrist Inspection Calibration**
    - **CAPTURE STANDING / SEATED**: Requests native OpenXR baseline capture and

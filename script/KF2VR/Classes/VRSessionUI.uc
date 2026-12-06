@@ -1550,11 +1550,16 @@ function BuildMenuRows()
         AddBack(PAGE_GLOW_COLORS);
         break;
     case PAGE_HUD_FIT:
-        AddCalibration(0, "CALIBRATE MENU POSITION", 3);
-        AddCalibration(1, "CALIBRATE AMMO COUNTER", 6);
-        AddCalibration(2, "CALIBRATE WATCH", 7);
-        AddRow(3, "MENU DISTANCE, HEIGHT AND SIZE", MA_Page, PAGE_PLACEMENT);
-        AddRow(4, "RECENTER", MA_Recenter);
+        // Grab-to-place first (VRCalibrationPanel: page 100 + item); the
+        // +/- pages stay as FINE TUNE.
+        AddCalibration(0, "PLACE MENU: GRAB AND MOVE IT", 100);
+        AddCalibration(1, "PLACE AMMO COUNTER: GRAB IT ON THE GUN", 101);
+        AddCalibration(2, "PLACE WATCH: GRAB IT ON YOUR WRIST", 102);
+        AddCalibration(3, "FINE TUNE MENU POSITION", 3);
+        AddCalibration(4, "FINE TUNE AMMO COUNTER", 6);
+        AddCalibration(5, "FINE TUNE WATCH", 7);
+        AddRow(6, "MENU DISTANCE, HEIGHT AND SIZE", MA_Page, PAGE_PLACEMENT);
+        AddRow(7, "RECENTER", MA_Recenter);
         AddBack(PAGE_GRAPHICS);
         break;
     case PAGE_PLACEMENT:

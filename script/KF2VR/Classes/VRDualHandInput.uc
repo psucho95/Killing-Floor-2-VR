@@ -52,6 +52,10 @@ var VRHandsBridge Bridge;
 var VRHandSelector Selectors[2];
 // The hand whose grid panel a shared (Y and B) menu uses; see SharedGrid.
 var int GridHost;
+// The hand whose panel a two-hand settings page (GUN FIT on the square
+// panel, or a grab-to-place hint) uses; the other hand's selector is held open
+// with it so both hands point and neither grabs or fires. See SharedPage.
+var int PageHost;
 // Hands (bit per hand) that already picked from the shared grid: they keep
 // no ray, and the grid closes once both have picked.
 var int GridPickedMask;
@@ -304,11 +308,50 @@ function bool SharedGrid()
         && Selectors[0].MenuPage == 0 && Selectors[1].MenuPage == 0;
 }
 
+// GUN FIT (square panel) or a grab-to-place page open on both hands: one
+// panel, PageHost's, with both hands' rays and triggers on it.
+function bool SharedPage()
+{
+    local int Page;
+    if (PageHost < 0 || PageHost > 1 || !IsSelectorOpen(0) || !IsSelectorOpen(1)
+        || Selectors[0] == None || Selectors[1] == None) return false;
+    Page = Selectors[PageHost].MenuPage;
+    if (Selectors[1 - PageHost].MenuPage != Page) return false;
+    return Page == class'VRHandSelector'.const.PlacePage || (Page == 1 && GridMode());
+}
+
+// Holds the other hand's selector open on the host's page, hidden: its ray
+// and trigger work on the host panel, and its grip is free for the page's
+// gestures instead of grabbing or firing.
+function OpenPagePartner(int Host, int Page)
+{
+    local int Other;
+    if (Host < 0 || Host > 1) return;
+    PageHost = Host;
+    Other = 1 - Host;
+    if ((Bridge.NativeValidMask & (1 << Other)) == 0 || Inventory.HasWorldGrab(Other)
+        || (Reloads != None && Reloads.OwnsHand(Other))) return;
+    Inventory.CancelTransfer();
+    StopWeapon(Other);
+    Bridge.Hands[Other].bTriggerArmed = false;
+    InputState[Other].bSelectorOpen = true;
+    InputState[Other].bSelectorTriggerArmed = false;
+    InputState[Other].bSelectorConfirmPending = false;
+    InputState[Other].bSelectorGripArmed = false;
+    EnsureSelectors();
+    if (Selectors[Other] == None) { InputState[Other].bSelectorOpen = false; return; }
+    Selectors[Other].MenuPage = Page;
+    Selectors[Other].bUtilities = false;
+    Selectors[Other].HideSelector();
+    Bridge.NativeSelectorCapture = Bridge.NativeSelectorCapture | (1 << Other);
+}
+
 // The selector a hand points at and confirms on.
 function VRHandSelector SelectorPanel(int Hand)
 {
     if (Hand < 0 || Hand > 1) return None;
     if (SharedGrid()) return Selectors[GridHost];
+    if (SharedPage()) return Selectors[PageHost];
     return Selectors[Hand];
 }
 
@@ -345,6 +388,16 @@ function ConfirmSelector(int Hand)
     local bool Shared;
     Panel = SelectorPanel(Hand);
     if (Panel == None) return;
+    if (Panel.FitPage() || Panel.MenuPage == class'VRHandSelector'.const.PlacePage)
+    {
+        Shared = SharedPage();
+        if (Panel.CommitPage(Hand) == class'VRHandSelector'.const.GridKeep) return;
+        for (H = 0; H < 2; ++H)
+            if (H == Hand || Shared) CloseSelector(H);
+        Panel.CollapseHand = Hand;
+        Panel.BeginCollapse();
+        return;
+    }
     if (!Panel.UsesGrid())
     {
         InputState[Hand].bSelectorOpen = false;
@@ -985,7 +1038,8 @@ function UpdateLocomotion(float RealDelta)
     for (Hand = 0; Hand < 2; ++Hand)
     {
         Bit = 1 << Hand;
-        if (IsSelectorOpen(Hand) && Hand != MoveHand)
+        // Grab-to-place reads both sticks for size, so neither walks then.
+        if (IsSelectorOpen(Hand) && (Hand != MoveHand || (Bridge.CalibrationPanel != None && Bridge.CalibrationPanel.PlacementActive())))
         {
             // Releasing a latched selector with its stick still displaced
             // must not turn into a movement or turn edge.
@@ -1075,7 +1129,7 @@ function UpdateLocomotion(float RealDelta)
     {
         if (IsSelectorOpen(MoveHand))
         {
-            if (SharedGrid()) CloseSelector(1 - MoveHand);
+            if (SharedGrid() || SharedPage()) CloseSelector(1 - MoveHand);
             CloseSelector(MoveHand);
         }
         else if (!IsSelectorOpen(0) && !IsSelectorOpen(1))
@@ -1239,8 +1293,8 @@ function UpdateSelection(float DeltaTime)
             InputState[Hand].bUpperTapPending = false;
             if (InputState[Hand].bUpperUsed)
             {
-                // Y or B closes a shared grid as one menu.
-                if (SharedGrid()) CloseSelector(1 - Hand);
+                // Y or B closes a shared grid (or shared page) as one menu.
+                if (SharedGrid() || SharedPage()) CloseSelector(1 - Hand);
                 InputState[Hand].bSelectorOpen = false;
                 InputState[Hand].bSelectorTriggerArmed = false;
                 InputState[Hand].bSelectorConfirmPending = false;
@@ -1288,6 +1342,8 @@ function UpdateSelection(float DeltaTime)
             if (!InputState[Hand].bSelectorConfirmPending)
             {
                 if (Grid) Panel.ReadGrid(Hand, Panel.RayFrozen(Hand));
+                else if (Panel.FitPage()) Panel.ReadFit(Hand, Panel.RayFrozen(Hand));
+                else if (Panel.MenuPage == class'VRHandSelector'.const.PlacePage) Panel.ReadPlace();
                 else Panel.ReadSelection(InputState[Hand].bSelectorTriggerArmed && TriggerValue > 0.3);
             }
             if (((HeldWheel ? Bridge.NativeGripActiveMask : Bridge.NativeTriggerActiveMask) & Bit) == 0 || TriggerValue != TriggerValue
@@ -2256,7 +2312,7 @@ function PlaceSelectors()
         // A shared grid shows only its host's panel.
         if (!ContextValid() || (Bridge.NativeValidMask & (1 << Hand)) == 0
             || (!InputState[Hand].bSelectorOpen && !Selectors[Hand].Collapsing())
-            || (SharedGrid() && Hand != GridHost))
+            || (SharedGrid() && Hand != GridHost) || (SharedPage() && Hand != PageHost))
             Selectors[Hand].HideSelector();
         else Selectors[Hand].PlaceSelector();
     }

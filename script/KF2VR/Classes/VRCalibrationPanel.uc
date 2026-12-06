@@ -37,6 +37,21 @@ var float NextPracticeScan;
 // player drops both hands to the hips, and a steady half second of that pose
 // sets the sidearm holsters (docs/re/ARIZONA_SUNSHINE_2_RIG.md).
 
+// GUN FIT by gesture: while the square GUN FIT page is open, the free hand
+// squeezing the held gun's barrel turns the gun in the gun hand; the aim
+// offset follows and is saved on release. Directions are in the gun hand's
+// raw controller frame, the frame the offset itself rotates in.
+var int FitGunHand, FitGrabHand, FitGripMask;
+var vector FitStartDir, FitStartUp;
+var quat FitStartCorrection;
+// Grab-to-place (VR menu): -1 off, 0 the VR menu panel, 1 the gun's ammo
+// counter, 2 the wristwatch. Runs on the PlacePage hint selector.
+var int PlaceKind, PlaceGrabHand, PlaceGripMask, PlaceStickDir;
+var float PlaceStickTime;
+var vector PlaceAxisForward, PlaceAxisRight, PlaceAxisUp;
+var vector PlaceGrabStart, PlaceStartVec, PlaceStartDir;
+var quat PlaceGrabRelQ;
+
 var int SandboxZedIndex, SandboxCount;
 var name PendingSandboxWeapon;
 var float PendingSandboxUntil;
@@ -261,6 +276,8 @@ function Update()
 
     UpdateWristInspection(0.016);
     UpdateBaselineCapture();
+    UpdateFitGesture();
+    UpdatePlacement();
 
     // The preview deliberately closed the menu; bring the page back with the
     // result whether or not a wrist was ever seen, so there is no dead end.
@@ -375,7 +392,14 @@ function bool ReopenCalibration(int Page)
     I.EnsureSelectors();
     if (I.Selectors[H] == None) { I.InputState[H].bSelectorOpen = false; return false; }
     I.Selectors[H].OpenSelection();
-    I.Selectors[H].MenuPage = Page;
+    if (Page >= 100)
+    {
+        // Grab-to-place: 100 menu panel, 101 ammo counter, 102 watch.
+        BeginPlacement(Page - 100, I.Selectors[H]);
+        I.Selectors[H].EnterPage(class'VRHandSelector'.const.PlacePage);
+    }
+    else if (Page == 1) I.Selectors[H].EnterPage(Page);
+    else I.Selectors[H].MenuPage = Page;
     I.bSelectionArmed = false;
     I.EndSprint();
     DisarmTriggers();
@@ -1238,6 +1262,8 @@ function Preview(VRHandSelector S)
 
     if (S.MenuPage == 1)
         FitPreview(S);
+    else if (S.MenuPage == class'VRHandSelector'.const.PlacePage)
+        PlacementPreview(S);
     else if (S.MenuPage == 2)
     {
         CrouchPreview(S);
@@ -1260,7 +1286,7 @@ function bool WatchFitActive()
     for (H = 0; H < 2; ++H)
         if (Bridge.HandInventory.Input.IsSelectorOpen(H) && Bridge.HandInventory.Input.Selectors[H] != None
             && (Bridge.HandInventory.Input.Selectors[H].MenuPage == 7 || Bridge.HandInventory.Input.Selectors[H].MenuPage == 12)) return true;
-    return false;
+    return PlaceKind == 2;
 }
 function PlacePouchAtHand(int Hand)
 {
@@ -1294,6 +1320,7 @@ function FitPreview(VRHandSelector S)
     local vector Target, AimStart, AimDir, HitLoc, HitNorm;
     local int H;
     local Actor HitActor;
+    local VRWeaponRuntime R;
 
     if (DownrangeTargetDistance <= 0) DownrangeTargetDistance = 500.0;
 
@@ -1308,7 +1335,21 @@ function FitPreview(VRHandSelector S)
 
     for (H = 0; H < 2; ++H)
     {
-        if (Bridge.Hands[H].Item != None)
+        // The held gun's laser from its muzzle, along the shot direction, so
+        // every fit change shows on the target at once.
+        R = (Bridge.HandInventory != None && Bridge.HandInventory.Registry != None)
+            ? Bridge.HandInventory.Registry.GetPrimary(H) : None;
+        if (R != None && R.Presenter != None && R.Presenter.NativeWeaponReady != 0)
+        {
+            AimStart = R.Presenter.FireLocation;
+            AimDir = vector(R.Presenter.FireRotation);
+            Bridge.DrawDebugLine(AimStart, AimStart + AimDir * (DownrangeTargetDistance + 200), 255, 40, 40, false);
+            HitActor = Bridge.Trace(HitLoc, HitNorm, AimStart + AimDir * (DownrangeTargetDistance + 200), AimStart, false);
+            if (HitActor != None) Bridge.DrawDebugBox(HitLoc, vect(2, 2, 2), 255, 40, 40, false);
+            if (FitGrabHand >= 0 && FitGunHand == H)
+                Bridge.DrawDebugLine(Bridge.Hands[H].Position, Bridge.Hands[FitGrabHand].Position, 0, 255, 128, false);
+        }
+        else if (Bridge.Hands[H].Item != None)
         {
             AimStart = Bridge.Hands[H].Position;
             AimDir = vector(Bridge.Hands[H].AimRotation);
@@ -1405,4 +1446,502 @@ function MenuPlacementPreview(VRHandSelector S)
                          MenuCenter + S.AxisRight * HalfWidth - S.AxisUp * HalfHeight, 0, 255, 255, false);
     Bridge.DrawDebugLine(MenuCenter + S.AxisRight * HalfWidth - S.AxisUp * HalfHeight,
                          MenuCenter + S.AxisRight * HalfWidth + S.AxisUp * HalfHeight, 0, 255, 255, false);
+}
+
+// ---------------------------------------------------------------------------
+// GUN FIT buttons and gesture (the square page in VRHandSelector).
+
+function FitButton(int I)
+{
+    switch (I)
+    {
+    case 0: Bridge.FirearmAimPitchDegrees = FClamp(Bridge.FirearmAimPitchDegrees - 1, -80, 80); break;
+    case 1: Bridge.FirearmAimPitchDegrees = FClamp(Bridge.FirearmAimPitchDegrees + 1, -80, 80); break;
+    case 2: Bridge.FirearmAimYawDegrees = FClamp(Bridge.FirearmAimYawDegrees - 1, -80, 80); break;
+    case 3: Bridge.FirearmAimYawDegrees = FClamp(Bridge.FirearmAimYawDegrees + 1, -80, 80); break;
+    case 4: Bridge.FirearmAimRollDegrees = FClamp(Bridge.FirearmAimRollDegrees - 1, -80, 80); break;
+    case 5: Bridge.FirearmAimRollDegrees = FClamp(Bridge.FirearmAimRollDegrees + 1, -80, 80); break;
+    case 6: ApplyProfileDefaultFit(); return;
+    case 7:
+        if (DownrangeTargetDistance <= 250) DownrangeTargetDistance = 500;
+        else if (DownrangeTargetDistance <= 500) DownrangeTargetDistance = 1000;
+        else DownrangeTargetDistance = 250;
+        return;
+    default: return;
+    }
+    SyncAimDegrees();
+}
+
+// The aim offset to every presenter without writing the config (per frame
+// while the gesture turns the gun); SyncAimDegrees saves.
+function SyncAimLive()
+{
+    local int N;
+    if (Bridge == None || Bridge.HandInventory == None || Bridge.HandInventory.Registry == None) return;
+    for (N = 0; N < Bridge.HandInventory.Registry.Items.Length; ++N)
+        if (Bridge.HandInventory.Registry.Items[N].Presenter != None)
+        {
+            Bridge.HandInventory.Registry.Items[N].Presenter.FirearmAimPitchDegrees = Bridge.FirearmAimPitchDegrees;
+            Bridge.HandInventory.Registry.Items[N].Presenter.FirearmAimYawDegrees = Bridge.FirearmAimYawDegrees;
+            Bridge.HandInventory.Registry.Items[N].Presenter.FirearmAimRollDegrees = Bridge.FirearmAimRollDegrees;
+        }
+}
+
+function rotator HandRaw(int H)
+{
+    return H == 0 ? Bridge.LeftRotation : Bridge.RightRotation;
+}
+
+function bool FitPageOpen()
+{
+    local VRDualHandInput I;
+    local int H;
+    I = Bridge.HandInventory != None ? Bridge.HandInventory.Input : None;
+    if (I == None) return false;
+    for (H = 0; H < 2; ++H)
+        if (I.IsSelectorOpen(H) && I.Selectors[H] != None && I.Selectors[H].FitPage()) return true;
+    return false;
+}
+
+// The firearm the fit applies to: the gun being turned, else the first held.
+function int FitGun()
+{
+    local VRWeaponRuntime R;
+    local int H;
+    if (Bridge.HandInventory == None || Bridge.HandInventory.Registry == None) return -1;
+    if (FitGrabHand >= 0 && FitGunHand >= 0)
+    {
+        R = Bridge.HandInventory.Registry.GetPrimary(FitGunHand);
+        if (R != None && R.Presenter != None) return FitGunHand;
+    }
+    for (H = 0; H < 2; ++H)
+    {
+        R = Bridge.HandInventory.Registry.GetPrimary(H);
+        if (R != None && R.Presenter != None && R.Item != None && Bridge.UsesFirearmProfile(R.Item)) return H;
+    }
+    return -1;
+}
+
+// The free hand's palm on the barrel or fore-end: near the line from the
+// trigger grip to the muzzle, ahead of the grip, or at the support contact.
+function bool BarrelContact(VRWeaponRuntime R, int H)
+{
+    local vector Grip, Axis, Palm, Zone;
+    local quat ZoneQ;
+    local float Length, T;
+    if (R == None || R.Presenter == None || R.Presenter.NativeWeaponReady == 0) return false;
+    Palm = Bridge.PalmPosition(H);
+    if (R.Presenter.GetSupportGripWorld(R.Item, Zone, ZoneQ) && VSize(Palm - Zone) <= 18) return true;
+    Grip = R.Presenter.PrimaryGripWorld();
+    Axis = R.Presenter.FireLocation - Grip;
+    Length = VSize(Axis);
+    if (Length < 5) return false;
+    T = ((Palm - Grip) dot Axis) / (Length * Length);
+    if (T < 0.15 || T > 1.3) return false;
+    return VSize(Palm - (Grip + Axis * FClamp(T, 0, 1))) <= 14;
+}
+
+function rotator FitCorrection()
+{
+    local rotator C;
+    C.Pitch = int(FClamp(Bridge.FirearmAimPitchDegrees, -80, 80) * 65536.0 / 360.0);
+    C.Yaw = int(FClamp(Bridge.FirearmAimYawDegrees, -80, 80) * 65536.0 / 360.0);
+    C.Roll = int(FClamp(Bridge.FirearmAimRollDegrees, -80, 80) * 65536.0 / 360.0);
+    return C;
+}
+
+function UpdateFitGesture()
+{
+    local VRWeaponRuntime R;
+    local int P, O, Bit;
+    local bool Down;
+    if (Bridge == None) return;
+    P = FitPageOpen() ? FitGun() : -1;
+    if (P < 0) { EndFitGrab(); FitGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask; return; }
+    O = 1 - P;
+    Bit = 1 << O;
+    R = Bridge.HandInventory.Registry.GetPrimary(P);
+    Down = (Bridge.NativeValidMask & Bridge.NativeGripMask & Bit) != 0;
+    if (FitGrabHand < 0)
+    {
+        if (Down && (FitGripMask & Bit) == 0 && (Bridge.NativeValidMask & (1 << P)) != 0 && BarrelContact(R, O))
+        {
+            FitGunHand = P; FitGrabHand = O;
+            FitStartDir = Normal((Bridge.Hands[O].Position - Bridge.Hands[P].Position) << HandRaw(P));
+            FitStartUp = (vect(0,0,1) >> HandRaw(O)) << HandRaw(P);
+            FitStartCorrection = QuatFromRotator(FitCorrection());
+            if (Bridge.HandInventory.Input != None) Bridge.HandInventory.Input.Grenade.Pulse(O, 0.2, 0.04);
+        }
+    }
+    else if (!Down || FitGunHand != P || (Bridge.NativeValidMask & (1 << P)) == 0) EndFitGrab();
+    else ApplyFitGrab();
+    FitGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask;
+}
+
+// Swing: the barrel follows the gripping hand around the gun hand. Twist:
+// the gripping hand's roll about that line rolls the gun.
+function ApplyFitGrab()
+{
+    local vector D, U0, U, A, B;
+    local quat Swing, NewQ;
+    local rotator NewR;
+    local float Twist;
+    D = (Bridge.Hands[FitGrabHand].Position - Bridge.Hands[FitGunHand].Position) << HandRaw(FitGunHand);
+    if (VSize(D) < 4) return;
+    D = Normal(D);
+    Swing = QuatFindBetween(FitStartDir, D);
+    U0 = QuatRotateVector(Swing, FitStartUp);
+    U = (vect(0,0,1) >> HandRaw(FitGrabHand)) << HandRaw(FitGunHand);
+    A = U0 - D * (U0 dot D);
+    B = U - D * (U dot D);
+    Twist = (VSize(A) > 0.1 && VSize(B) > 0.1) ? Atan2((A cross B) dot D, A dot B) : 0.0;
+    NewQ = QuatProduct(QuatFromAxisAndAngle(D, Twist), QuatProduct(Swing, FitStartCorrection));
+    NewR = Normalize(QuatToRotator(NewQ));
+    Bridge.FirearmAimPitchDegrees = FClamp(NewR.Pitch * 360.0 / 65536.0, -80, 80);
+    Bridge.FirearmAimYawDegrees = FClamp(NewR.Yaw * 360.0 / 65536.0, -80, 80);
+    Bridge.FirearmAimRollDegrees = FClamp(NewR.Roll * 360.0 / 65536.0, -80, 80);
+    SyncAimLive();
+}
+
+function EndFitGrab()
+{
+    if (FitGrabHand < 0) return;
+    if (Bridge.HandInventory != None && Bridge.HandInventory.Input != None)
+        Bridge.HandInventory.Input.Grenade.Pulse(FitGrabHand, 0.12, 0.03);
+    FitGrabHand = -1;
+    SyncAimDegrees();
+}
+
+function string FitGestureLabel()
+{
+    local int P;
+    if (FitGrabHand >= 0) return "TURNING THE GUN - LET GO TO KEEP IT";
+    P = FitGun();
+    if (P < 0) return "HOLD A GUN TO SEE ITS LASER";
+    return "OR GRIP THE BARREL WITH YOUR " $ (P == 0 ? "RIGHT" : "LEFT") $ " HAND AND TURN THE GUN";
+}
+
+function string FitHint()
+{
+    if (!Bridge.bUseQuest2GripProfile) return "GUN FIT IS OFF FOR RAW CONTROLLER AIM";
+    return "";
+}
+
+// ---------------------------------------------------------------------------
+// Grab-to-place: the VR menu panel, the gun's ammo counter, the wristwatch.
+
+function bool PlacementActive()
+{
+    return PlaceKind >= 0;
+}
+
+function BeginPlacement(int Kind, VRHandSelector S)
+{
+    PlaceKind = Clamp(Kind, 0, 2);
+    PlaceGrabHand = -1;
+    PlaceStickDir = 0;
+    PlaceGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask;
+    PlaceAxisForward = S.AxisForward; PlaceAxisRight = S.AxisRight; PlaceAxisUp = S.AxisUp;
+    // Placing the counter means wanting it shown.
+    if (PlaceKind == 1 && !Bridge.bWeaponAmmoReadouts) { Bridge.bWeaponAmmoReadouts = true; Bridge.SavePreferences(); }
+}
+
+function FinishPlacement()
+{
+    if (PlaceKind < 0) return;
+    if (PlaceGrabHand >= 0) EndPlaceGrab();
+    PlaceKind = -1;
+}
+
+function UpdatePlacement()
+{
+    local VRDualHandInput I;
+    local int H, Bit;
+    local bool Open;
+    if (PlaceKind < 0) return;
+    I = Bridge.HandInventory != None ? Bridge.HandInventory.Input : None;
+    if (I != None)
+        for (H = 0; H < 2; ++H)
+            if (I.IsSelectorOpen(H) && I.Selectors[H] != None
+                && I.Selectors[H].MenuPage == class'VRHandSelector'.const.PlacePage) Open = true;
+    // Closed by the trigger, Y/B, the stick click or lost tracking: done.
+    if (!Open) { FinishPlacement(); return; }
+    if (PlaceGrabHand >= 0)
+    {
+        if ((Bridge.NativeValidMask & Bridge.NativeGripMask & (1 << PlaceGrabHand)) == 0) EndPlaceGrab();
+        else DragPlacement();
+    }
+    else
+    {
+        for (H = 0; H < 2; ++H)
+        {
+            Bit = 1 << H;
+            if ((Bridge.NativeValidMask & Bridge.NativeGripMask & Bit) != 0 && (PlaceGripMask & Bit) == 0
+                && BeginPlaceGrab(H)) break;
+        }
+    }
+    PlaceGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask;
+    UpdatePlaceSize();
+}
+
+// Stick up/down on either hand: one size step, repeating while held.
+function UpdatePlaceSize()
+{
+    local float Y, Now;
+    local int Dir;
+    if ((Bridge.NativeValidMask & Bridge.NativeStickActiveMask & 1) != 0 && Bridge.LeftStickY == Bridge.LeftStickY
+        && Abs(Bridge.LeftStickY) <= 1) Y = Bridge.LeftStickY;
+    if ((Bridge.NativeValidMask & Bridge.NativeStickActiveMask & 2) != 0 && Bridge.RightStickY == Bridge.RightStickY
+        && Abs(Bridge.RightStickY) <= 1 && Abs(Bridge.RightStickY) > Abs(Y)) Y = Bridge.RightStickY;
+    Dir = Y > 0.6 ? 1 : (Y < -0.6 ? -1 : 0);
+    if (Dir == 0) { PlaceStickDir = 0; return; }
+    Now = Bridge.WorldInfo.RealTimeSeconds;
+    if (Dir == PlaceStickDir && Now < PlaceStickTime) return;
+    PlaceStickTime = Now + (Dir == PlaceStickDir ? 0.15 : 0.45);
+    PlaceStickDir = Dir;
+    if (PlaceKind == 0) SetMenuPlacementLive(PlacementValue('Distance'), PlacementValue('Height'), PlacementValue('Scale') + Dir * 0.05, true);
+    else if (PlaceKind == 1) { Bridge.WeaponAmmoReadoutScale = FClamp(Bridge.WeaponAmmoReadoutScale + Dir * 0.05, 0.5, 2.0); Bridge.SavePreferences(); }
+    else { Bridge.WristwatchScale = FClamp(Bridge.WristwatchScale + Dir * 0.05, 0.5, 2.0); Bridge.SavePreferences(); }
+    if (Bridge.HandInventory != None && Bridge.HandInventory.Input != None)
+        Bridge.HandInventory.Input.Grenade.Pulse(PlaceStickDir > 0 ? 1 : 0, 0.06, 0.015);
+}
+
+function SetMenuPlacementLive(float Distance, float Height, float Scale, bool bSave)
+{
+    local VRSessionUI Session;
+    Session = Bridge.MenuSession();
+    Distance = FClamp(Distance, 0.6, 3); Height = FClamp(Height, -0.8, 0.5); Scale = FClamp(Scale, 0.5, 1.5);
+    if (Session != None)
+    {
+        if (bSave) { Session.SetMenuPlacement(Distance, Height, Scale); return; }
+        Session.SpatialMenuDistance = Distance;
+        Session.SpatialMenuHeight = Height;
+        Session.SpatialMenuScale = Scale;
+        Session.MirrorMenuPlacement();
+        return;
+    }
+    Bridge.SpatialMenuDistance = Distance;
+    Bridge.SpatialMenuHeight = Height;
+    Bridge.SpatialMenuScale = Scale;
+    if (bSave) Bridge.SavePreferences();
+}
+
+function vector PlaceMenuCenter()
+{
+    return Bridge.HeadPosition + PlaceAxisForward * (PlacementValue('Distance') * 50.0)
+        + vect(0,0,1) * (PlacementValue('Height') * 50.0);
+}
+
+// The held gun the counter rides on (the dominant hand first) and the
+// counter's current pose, exactly as VRSpatialHUD.GetWeaponReadoutTransform.
+function bool ReadoutPose(out int GunHand, out vector Position, out vector BoneLocation, out quat RootRotation)
+{
+    local VRWeaponRuntime R;
+    local KFWeapon W;
+    local int I, H, Profile, LayoutHand;
+    local name RootBone;
+    local vector Offset;
+    if (Bridge.HandInventory == None) return false;
+    for (I = 0; I < 2; ++I)
+    {
+        H = I == 0 ? Clamp(Bridge.PreferredWeaponHand, 0, 1) : 1 - Clamp(Bridge.PreferredWeaponHand, 0, 1);
+        if ((Bridge.NativeValidMask & (1 << H)) == 0) continue;
+        R = Bridge.HandInventory.GetHeldForHand(H);
+        W = R != None ? R.Item : None;
+        if (W == None || W.bDeleteMe || W.MySkelMesh == None) continue;
+        Profile = Bridge.FindWeaponProfile(W);
+        if (Profile < 0 || Profile >= Bridge.WeaponProfiles.Length) continue;
+        RootBone = Bridge.WeaponProfiles[Profile].RootBone;
+        if (RootBone == '' || W.MySkelMesh.MatchRefBone(RootBone) < 0) continue;
+        RootRotation = W.MySkelMesh.GetBoneQuaternion(RootBone);
+        BoneLocation = W.MySkelMesh.GetBoneLocation(RootBone);
+        Offset = vect(-5,12,10);
+        Offset.X += FClamp(Bridge.WeaponAmmoReadoutForward, -12.0, 12.0);
+        Offset.Z += FClamp(Bridge.WeaponAmmoReadoutHeight, -12.0, 12.0);
+        LayoutHand = H;
+        if (R.PrimaryHand < 0 && R.CarryPrimaryHand >= 0) LayoutHand = R.CarryPrimaryHand;
+        if (LayoutHand == 0) Offset.Y = -Offset.Y;
+        Position = BoneLocation + QuatRotateVector(RootRotation, Offset);
+        GunHand = H;
+        return true;
+    }
+    return false;
+}
+
+// The watch's base frame (no saved offset or rotation) and its current pose,
+// as VRSpatialHUD.GetWristwatchTransform builds them.
+function bool WatchPose(out int StatusHand, out vector Base, out rotator BaseRotation, out vector Fwd, out vector Thm,
+    out vector Plm, out vector Position, out rotator Orientation)
+{
+    local quat BoneQ;
+    StatusHand = 1 - Clamp(Bridge.PreferredWeaponHand, 0, 1);
+    if ((Bridge.NativeValidMask & (1 << StatusHand)) == 0 && Bridge.AttachedHands[StatusHand] == None) return false;
+    if (Bridge.FreeHandPose == None || !Bridge.FreeHandPose.bReady) return false;
+    BoneQ = Bridge.RenderedHandRotation(StatusHand);
+    Fwd = QuatRotateVector(BoneQ, Bridge.FreeHandPose.LocalForward[StatusHand]);
+    Thm = QuatRotateVector(BoneQ, Bridge.FreeHandPose.LocalThumb[StatusHand]);
+    Plm = QuatRotateVector(BoneQ, Bridge.FreeHandPose.LocalPalm[StatusHand]);
+    Base = Bridge.RenderedHandPosition(StatusHand) - Fwd * 6.38 - Plm * 3.66;
+    BaseRotation = OrthoRotation(Plm, Fwd, Normal(Plm cross Fwd));
+    Position = Base + Fwd * Bridge.WristwatchOffset.X
+        + Thm * (StatusHand == 0 ? Bridge.WristwatchOffset.Y : -Bridge.WristwatchOffset.Y)
+        + Plm * Bridge.WristwatchOffset.Z;
+    Orientation = Normalize(BaseRotation + Bridge.WristwatchRotation);
+    return true;
+}
+
+function bool BeginPlaceGrab(int H)
+{
+    local vector Position, Bone, Base, Fwd, Thm, Plm, Palm;
+    local rotator BaseRotation, Orientation;
+    local quat RootQ, HandQ;
+    local int Other;
+    Palm = Bridge.PalmPosition(H);
+    if (PlaceKind == 0)
+    {
+        // Out of reach: any squeeze holds the panel at the end of the ray.
+        PlaceGrabStart = Bridge.Hands[H].Position;
+        PlaceStartDir = vector(HandRaw(H));
+        PlaceStartVec = PlaceMenuCenter() - PlaceGrabStart;
+    }
+    else if (PlaceKind == 1)
+    {
+        if (!ReadoutPose(Other, Position, Bone, RootQ) || Other == H
+            || VSize(Palm - Position) > 10 * FMax(1, Bridge.WeaponAmmoReadoutScale)) return false;
+        PlaceStartVec = Position - Palm;
+    }
+    else
+    {
+        if (!WatchPose(Other, Base, BaseRotation, Fwd, Thm, Plm, Position, Orientation) || Other == H
+            || VSize(Palm - Position) > 10 * FMax(1, Bridge.WristwatchScale)) return false;
+        HandQ = QuatFromRotator(HandRaw(H));
+        PlaceStartVec = QuatRotateVector(QuatInvert(HandQ), Position - Palm);
+        PlaceGrabRelQ = QuatProduct(QuatInvert(HandQ), QuatFromRotator(Orientation));
+    }
+    PlaceGrabHand = H;
+    if (Bridge.HandInventory != None && Bridge.HandInventory.Input != None)
+        Bridge.HandInventory.Input.Grenade.Pulse(H, 0.2, 0.04);
+    return true;
+}
+
+function DragPlacement()
+{
+    local vector Position, Bone, Base, Fwd, Thm, Plm, Palm, Target, V, LocalOffset;
+    local rotator BaseRotation, Orientation;
+    local quat RootQ, HandQ;
+    local int Other, H;
+    local float Push;
+    H = PlaceGrabHand;
+    Palm = Bridge.PalmPosition(H);
+    if (PlaceKind == 0)
+    {
+        V = QuatRotateVector(QuatFindBetween(PlaceStartDir, vector(HandRaw(H))), PlaceStartVec);
+        Push = (Bridge.Hands[H].Position - PlaceGrabStart) dot PlaceAxisForward;
+        V = Normal(V) * FMax(10, VSize(V) + Push * 3);
+        Target = Bridge.Hands[H].Position + V;
+        SetMenuPlacementLive(((Target - Bridge.HeadPosition) dot PlaceAxisForward) / 50.0,
+            (Target.Z - Bridge.HeadPosition.Z) / 50.0, PlacementValue('Scale'), false);
+    }
+    else if (PlaceKind == 1)
+    {
+        if (!ReadoutPose(Other, Position, Bone, RootQ) || Other == H) { EndPlaceGrab(); return; }
+        LocalOffset = QuatRotateVector(QuatInvert(RootQ), Palm + PlaceStartVec - Bone);
+        Bridge.WeaponAmmoReadoutForward = FClamp(LocalOffset.X + 5, -12.0, 12.0);
+        Bridge.WeaponAmmoReadoutHeight = FClamp(LocalOffset.Z - 10, -12.0, 12.0);
+    }
+    else
+    {
+        if (!WatchPose(Other, Base, BaseRotation, Fwd, Thm, Plm, Position, Orientation) || Other == H) { EndPlaceGrab(); return; }
+        HandQ = QuatFromRotator(HandRaw(H));
+        Target = Palm + QuatRotateVector(HandQ, PlaceStartVec) - Base;
+        Bridge.WristwatchOffset.X = FClamp(Target dot Fwd, -12, 12);
+        Bridge.WristwatchOffset.Y = FClamp((Target dot Thm) * (Other == 0 ? 1 : -1), -12, 12);
+        Bridge.WristwatchOffset.Z = FClamp(Target dot Plm, -12, 12);
+        // The HUD adds this rotator to the base one, so the difference lands
+        // the watch exactly at the hand-held orientation.
+        Bridge.WristwatchRotation = Normalize(QuatToRotator(QuatProduct(HandQ, PlaceGrabRelQ)) - BaseRotation);
+    }
+}
+
+function EndPlaceGrab()
+{
+    if (PlaceGrabHand < 0) return;
+    if (Bridge.HandInventory != None && Bridge.HandInventory.Input != None)
+        Bridge.HandInventory.Input.Grenade.Pulse(PlaceGrabHand, 0.12, 0.03);
+    PlaceGrabHand = -1;
+    if (PlaceKind == 0) SetMenuPlacementLive(PlacementValue('Distance'), PlacementValue('Height'), PlacementValue('Scale'), true);
+    else Bridge.SavePreferences();
+}
+
+function string PlaceTitle()
+{
+    if (PlaceKind == 0) return "PLACE THE MENU";
+    if (PlaceKind == 1) return "PLACE THE AMMO COUNTER";
+    return "PLACE THE WATCH";
+}
+
+function string PlaceLine(int Line)
+{
+    local int Other, Size;
+    local vector Position, Bone;
+    local quat RootQ;
+    if (Line == 2) return "TRIGGER OR Y / B: DONE";
+    if (Line == 1)
+    {
+        Size = int((PlaceKind == 0 ? PlacementValue('Scale') : (PlaceKind == 1 ? Bridge.WeaponAmmoReadoutScale : Bridge.WristwatchScale)) * 100 + 0.5);
+        return "STICK UP / DOWN: SIZE " $ Size $ "%";
+    }
+    if (PlaceGrabHand >= 0) return PlaceKind == 2 ? "MOVE AND TURN IT, LET GO TO SET" : "MOVE IT, LET GO TO SET";
+    if (PlaceKind == 0) return "SQUEEZE A GRIP, THEN MOVE AND AIM";
+    if (PlaceKind == 1)
+    {
+        if (!ReadoutPose(Other, Position, Bone, RootQ)) return "HOLD A GUN FIRST";
+        return "GRIP THE COUNTER WITH YOUR " $ (Other == 0 ? "RIGHT" : "LEFT") $ " HAND";
+    }
+    return "GRIP THE WATCH WITH YOUR " $ (Bridge.PreferredWeaponHand == 0 ? "LEFT" : "RIGHT") $ " HAND";
+}
+
+// The item highlighted where it is: yellow to grab, green while held.
+function PlacementPreview(VRHandSelector S)
+{
+    local vector Center, Position, Bone, Base, Fwd, Thm, Plm;
+    local rotator BaseRotation, Orientation;
+    local quat RootQ;
+    local float HalfWidth, HalfHeight;
+    local int Other;
+    local byte G, B;
+    G = 230; B = PlaceGrabHand >= 0 ? 60 : 0;
+    if (PlaceKind == 0)
+    {
+        Center = PlaceMenuCenter();
+        HalfWidth = 43.30127 * PlacementValue('Scale');
+        HalfHeight = HalfWidth * 9.0 / 16.0;
+        Bridge.DrawDebugLine(Center + PlaceAxisRight * HalfWidth + PlaceAxisUp * HalfHeight,
+            Center - PlaceAxisRight * HalfWidth + PlaceAxisUp * HalfHeight, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        Bridge.DrawDebugLine(Center - PlaceAxisRight * HalfWidth + PlaceAxisUp * HalfHeight,
+            Center - PlaceAxisRight * HalfWidth - PlaceAxisUp * HalfHeight, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        Bridge.DrawDebugLine(Center - PlaceAxisRight * HalfWidth - PlaceAxisUp * HalfHeight,
+            Center + PlaceAxisRight * HalfWidth - PlaceAxisUp * HalfHeight, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        Bridge.DrawDebugLine(Center + PlaceAxisRight * HalfWidth - PlaceAxisUp * HalfHeight,
+            Center + PlaceAxisRight * HalfWidth + PlaceAxisUp * HalfHeight, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        Bridge.DrawDebugBox(Center, vect(2, 2, 2), PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        if (PlaceGrabHand >= 0) Bridge.DrawDebugLine(Bridge.Hands[PlaceGrabHand].Position, Center, 60, G, B, false);
+        return;
+    }
+    if (PlaceKind == 1)
+    {
+        if (!ReadoutPose(Other, Position, Bone, RootQ)) return;
+        Bridge.DrawDebugSphere(Position, 5 * FClamp(Bridge.WeaponAmmoReadoutScale, 0.5, 2.0), 12, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+        return;
+    }
+    if (!WatchPose(Other, Base, BaseRotation, Fwd, Thm, Plm, Position, Orientation)) return;
+    Bridge.DrawDebugSphere(Position, 5 * FClamp(Bridge.WristwatchScale, 0.5, 2.0), 12, PlaceGrabHand >= 0 ? 60 : 255, G, B, false);
+}
+
+defaultproperties
+{
+    FitGunHand=-1
+    FitGrabHand=-1
+    PlaceKind=-1
+    PlaceGrabHand=-1
 }
