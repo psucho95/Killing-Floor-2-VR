@@ -120,10 +120,7 @@ const GridCloseAll = 2;
 // engine cube (256 UU) as the panel itself.
 const BeamWidth = 0.35;
 // GUN FIT on the square panel (grid mode): buttons the rays pick, by index.
-const FitPitchDown = 0;
-const FitPitchUp = 1;
-const FitYawDown = 2;
-const FitYawUp = 3;
+// 0-3 were PITCH and YAW, now on the stick.
 const FitRollDown = 4;
 const FitRollUp = 5;
 const FitReset = 6;
@@ -1479,7 +1476,7 @@ function bool RayFrozen(int H)
     if (InputOwner.InputState[H].bSelectorConfirmPending) return true;
     Value = H == 0 ? InputOwner.Bridge.LeftTriggerValue : InputOwner.Bridge.RightTriggerValue;
     if (InputOwner.InputState[H].bSelectorTriggerArmed && Value > 0.3) return true;
-    // GUN FIT's grip is the barrel gesture, never a confirm.
+    // GUN FIT's grip holds the gun; it never confirms.
     if (FitPage()) return false;
     // Hold grip confirms with the grip too, so its squeeze freezes as well.
     Value = H == 0 ? InputOwner.Bridge.LeftGripValue : InputOwner.Bridge.RightGripValue;
@@ -1639,8 +1636,8 @@ function EnterPage(int NewPage)
     ContentKey = "";
     ResetRay(0); ResetRay(1);
     InputOwner.Bridge.Hands[Hand].bTriggerArmed = false;
-    // GUN FIT on the square panel and grab-to-place take both hands: either
-    // trigger picks, and the free hand's grip is the gesture.
+    // GUN FIT on the square panel and grab-to-place take both hands, so neither
+    // hand can act on the page without firing or grabbing.
     if (FitPage() || NewPage == PlacePage) InputOwner.OpenPagePartner(Hand, NewPage);
 }
 
@@ -2005,30 +2002,51 @@ simulated function bool FitPage()
     return MenuPage == 1 && InputOwner != None && InputOwner.GridMode();
 }
 
+// GUN FIT with no gun in hand: only the message and CLOSE.
+simulated function bool FitWaiting()
+{
+    return FitPage() && InputOwner.Bridge.CalibrationPanel.FitGun() < 0;
+}
+
+// Takes over the panel shown by the other hand's selector, where it stands.
+function AdoptPanel(VRHandSelector From)
+{
+    AnchorOffset = From.AnchorOffset; AnchorRotation = From.AnchorRotation;
+    AxisForward = From.AxisForward; AxisRight = From.AxisRight; AxisUp = From.AxisUp;
+    OpeningHandPosition = InputOwner.Bridge.Hands[Hand].Position - InputOwner.Bridge.Human.Location;
+    OpeningAim = RawAim();
+    MenuPage = From.MenuPage; bUtilities = false; HoverHand = -1; HoverRow = -1;
+    OpenTime = From.OpenTime; HoverTime = 0; CollapseStart = 0; CollapseHand = -1;
+    ResetRay(0); ResetRay(1);
+}
+
 // Hand H points at this fit panel: its own hand, and the partner hand the
 // page holds open with it (VRDualHandInput.SharedPage).
 simulated function bool FitRayHand(int H)
 {
     if (!FitPage() || InputOwner == None || H < 0 || H > 1 || !InputOwner.IsSelectorOpen(H)) return false;
+    // While a gun is edited the left trigger is the tilt, so only the right
+    // hand points and clicks.
+    if (H == 0 && !FitWaiting()) return false;
     if (H == Hand) return true;
     return InputOwner.SharedPage() && InputOwner.PageHost == Hand;
 }
 
-// Button rectangles on the 768 layout: three -/value/+ rows, then RESET,
-// TARGET and CLOSE.
+// Button rectangles on the 768 layout: the ROLL -/value/+ row, then RESET,
+// TARGET and CLOSE. PITCH and YAW are the stick's.
 simulated function FitButtonRect(int I, out float X, out float Y, out float W, out float H)
 {
-    H = 104;
+    H = 96;
     if (I < FitReset)
     {
-        Y = 104 + (I / 2) * 118;
+        Y = 396;
         W = 170;
         X = (I % 2) == 0 ? 14 : 584;
         return;
     }
-    Y = 458;
+    Y = 506;
     W = 240;
-    X = 14 + (I - FitReset) * 250;
+    X = FitWaiting() ? 264 : 14 + (I - FitReset) * 250;
 }
 
 simulated function string FitValue(int Axis)
@@ -2040,15 +2058,25 @@ simulated function string FitValue(int Axis)
     return (Axis == 0 ? "PITCH " : (Axis == 1 ? "YAW " : "ROLL ")) $ (V > 0 ? "+" : "") $ int(V);
 }
 
+// The saved hand-on-grip offset, in millimetres (1 UU = 20 mm).
+simulated function string FitPosition()
+{
+    return "SIDE " $ int(InputOwner.Bridge.HandWristAdjust.Y * 20) $ " MM   HEIGHT " $ int(InputOwner.Bridge.HandWristAdjust.Z * 20) $ " MM";
+}
+
+simulated function FitMode(Canvas C, float Y, bool bOn, string Title, string Line)
+{
+    Box(C, 14, Y, 740, 112, bOn ? Red : Backing);
+    Frame(C, 14, Y, 740, 112, 3, bOn ? MakeColor(255,255,255,255) : Muted);
+    Text(C, Title, 22, Y + 14, 724, 34, bOn ? MakeColor(255,255,255,255) : Ink, true);
+    Text(C, Line, 22, Y + 68, 724, 26, bOn ? MakeColor(255,255,255,255) : Muted, true);
+}
+
 simulated function string FitButtonLabel(int I)
 {
     local float D;
     switch (I)
     {
-    case FitPitchDown: return "PITCH -";
-    case FitPitchUp: return "PITCH +";
-    case FitYawDown: return "YAW -";
-    case FitYawUp: return "YAW +";
     case FitRollDown: return "ROLL -";
     case FitRollUp: return "ROLL +";
     case FitReset: return "RESET GUN FIT";
@@ -2064,10 +2092,8 @@ simulated function string FitDescription(int I)
 {
     switch (I)
     {
-    case FitPitchDown: case FitPitchUp: return "PITCH: barrel up/down in hand. Shots high? PITCH -";
-    case FitYawDown: case FitYawUp: return "YAW: barrel left/right in hand. Shots right? YAW -";
     case FitRollDown: case FitRollUp: return "ROLL: twist around the barrel. Sights tilted? ROLL";
-    case FitReset: return "RESET: back to your headset's default gun fit";
+    case FitReset: return "RESET: default gun angle and hand position";
     case FitTarget: return "TARGET: moves the white test target to 5 / 10 / 20 m";
     case FitClose: return "CLOSE: done. Every change is already saved";
     }
@@ -2116,14 +2142,14 @@ function UpdateFitRay(int H)
     GridRayTime[H] = Now; GridOnPanel[H] = 1;
     Old = GridHover[H];
     // Keep the current button until the dot is well outside it.
-    if (Old >= 0)
+    if (Old >= 0 && (Old == FitClose || !FitWaiting()))
     {
         FitButtonRect(Old, X, Y, W, HH);
         if (GridX[H] >= X - CellHysteresis && GridX[H] < X + W + CellHysteresis
             && GridY[H] >= Y - CellHysteresis && GridY[H] < Y + HH + CellHysteresis) return;
     }
     GridHover[H] = -1;
-    for (I = 0; I < FitButtons; ++I)
+    for (I = FitWaiting() ? FitClose : FitRollDown; I < FitButtons; ++I)
     {
         FitButtonRect(I, X, Y, W, HH);
         if (GridX[H] >= X && GridX[H] < X + W && GridY[H] >= Y && GridY[H] < Y + HH) { GridHover[H] = I; return; }
@@ -2137,7 +2163,7 @@ function UpdateFitKey()
     local VRCalibrationPanel Panel;
     Panel = InputOwner.Bridge.CalibrationPanel;
     NewKey = "F" @ FitValue(0) @ FitValue(1) @ FitValue(2) @ FitButtonLabel(FitTarget)
-        @ Panel.FitGestureLabel() @ InputOwner.SharedPage();
+        @ FitWaiting() @ Panel.FitTilting() @ FitPosition() @ InputOwner.SharedPage();
     for (H = 0; H < 2; ++H)
     {
         NewKey @= FitRayHand(H) @ GridHover[H] @ GridOnPanel[H];
@@ -2153,7 +2179,7 @@ function int CommitPage(int H)
     Panel = InputOwner.Bridge.CalibrationPanel;
     // The placing hint: the trigger is DONE.
     if (MenuPage == PlacePage) { Panel.FinishPlacement(); return GridCloseAll; }
-    if (!FitRayHand(H) || GridHover[H] < 0) return GridKeep;
+    if (!FitRayHand(H) || GridHover[H] < 0 || (FitWaiting() && GridHover[H] != FitClose)) return GridKeep;
     InputOwner.Inventory.Pulse(H);
     if (GridHover[H] == FitClose) { Panel.DisarmTriggers(); MenuPage = 0; return GridCloseAll; }
     Panel.FitButton(GridHover[H]);
@@ -2170,41 +2196,41 @@ simulated function RenderFit(Canvas C)
     Panel = InputOwner.Bridge.CalibrationPanel;
     SprayTile(C, 0, 0, 768, 768, 0, 256, 256, 256, MakeColor(0,0,0,255));
     Text(C, "GUN FIT", 14, 10, 740, 34, Ink, true);
-    Text(C, Panel.FitGestureLabel(), 14, 52, 740, 22, HandInk, true);
-    SprayTile(C, 284, 80, 200, 8, 0, 192, 512, 48, SlashRed);
-    for (I = 0; I < FitButtons; ++I)
+    SprayTile(C, 284, 54, 200, 8, 0, 192, 512, 48, SlashRed);
+    if (FitWaiting()) Text(C, "TAKE A GUN IN YOUR HAND FIRST", 14, 270, 740, 44, AmmoLow, true);
+    else
+    {
+        FitMode(C, 74, !Panel.FitTilting(), "RIGHT STICK: MOVE THE GUN", FitPosition());
+        FitMode(C, 196, Panel.FitTilting(), "HOLD LEFT TRIGGER + RIGHT STICK: TILT", FitValue(0) $ "   " $ FitValue(1));
+        Text(C, "TO FINISH: POINT AT CLOSE + RIGHT TRIGGER, OR Y / B", 14, 330, 740, 26, AmmoLow, true);
+        // The current roll between its - and + buttons.
+        Box(C, 196, 396, 376, 96, Backing);
+        Text(C, FitValue(2), 204, 422, 360, 44, Ink, true);
+    }
+    for (I = FitWaiting() ? FitClose : FitRollDown; I < FitButtons; ++I)
     {
         FitButtonRect(I, X, Y, W, HH);
         Mask = FitHovered(I);
         Box(C, X, Y, W, HH, Mask != 0 ? Red : Backing);
         Frame(C, X, Y, W, HH, 3, Mask != 0 ? MakeColor(255,255,255,255) : Muted);
-        Text(C, FitButtonLabel(I), X + 8, Y + 36, W - 16, 32, Mask != 0 ? MakeColor(255,255,255,255) : Ink, true);
-    }
-    // The current degrees between each - and + pair.
-    for (I = 0; I < 3; ++I)
-    {
-        Y = 104 + I * 118;
-        Box(C, 196, Y, 376, 104, Backing);
-        Text(C, FitValue(I), 204, Y + 30, 360, 44, Ink, true);
+        Text(C, FitButtonLabel(I), X + 8, Y + 32, W - 16, 32, Mask != 0 ? MakeColor(255,255,255,255) : Ink, true);
     }
     // Description of what each hand points at, else how to use the page.
     for (H = 0; H < 2; ++H)
         if (FitRayHand(H)) ++Count;
-    Y = 584;
-    for (H = 0; H < 2; ++H)
+    if (!FitWaiting())
     {
-        if (!FitRayHand(H) || GridHover[H] < 0) continue;
-        Text(C, FitDescription(GridHover[H]), 14, Y, 740, 24, Ink, true);
-        Y += 32;
+        Y = 622;
+        for (H = 0; H < 2; ++H)
+        {
+            if (!FitRayHand(H) || GridHover[H] < 0) continue;
+            Text(C, FitDescription(GridHover[H]), 14, Y, 740, 24, Ink, true);
+            Y += 32;
+        }
+        Line = Panel.FitHint();
+        if (Line != "") Text(C, Line, 14, 664, 740, 22, AmmoLow, true);
+        Text(C, "LASER = WHERE YOUR SHOTS GO. CHANGES SAVE THEMSELVES.", 14, 712, 740, 18, Muted, true);
     }
-    if (Y == 584)
-    {
-        Text(C, "POINT, THEN PULL AND RELEASE A TRIGGER (EITHER HAND)", 14, Y, 740, 22, Muted, true);
-        Text(C, "LASER OFF THE WHITE TARGET? NUDGE PITCH / YAW", 14, Y + 32, 740, 22, Muted, true);
-    }
-    Line = Panel.FitHint();
-    if (Line != "") Text(C, Line, 14, 664, 740, 22, AmmoLow, true);
-    Text(C, "LASER = WHERE YOUR SHOTS GO. CHANGES SAVE AT ONCE.", 14, 712, 740, 18, Muted, true);
     for (H = 0; H < 2; ++H)
     {
         if (!FitRayHand(H) || GridOnPanel[H] == 0) continue;

@@ -91,7 +91,8 @@ var KFPlayerController PopupReturnPC;
 var int NativeMenuTransitionEpoch;
 var bool bCalibrationPending;
 var int PendingCalibrationPage, PendingCalibrationEpoch;
-var float PendingCalibrationUntil;
+var float PendingCalibrationUntil, PendingCalibrationStart, PendingCalibrationOpened;
+var int PendingCalibrationSample;
 var int PageParents[56];
 var byte PageParentValid[56];
 var array<string> MatchMaps;
@@ -1265,7 +1266,8 @@ function bool CalibrationAvailable()
 
 function AddCalibration(int Row, string Label, int CalibrationPage)
 {
-    if (CalibrationAvailable()) AddRow(Row, Label, MA_Calibration, CalibrationPage);
+    // Always listed: OpenCalibration says why when one can't start.
+    AddRow(Row, Label, MA_Calibration, CalibrationPage);
 }
 
 // Labels, availability, hit testing, presentation and dispatch read these same
@@ -2158,18 +2160,31 @@ function SetPage(int NextPage, optional bool bRememberParent)
 
 function bool OpenCalibration(int CalibrationPage)
 {
+    local string Reason;
     if (!LivingView() || Hands == None || Hands.CalibrationPanel == None)
-    { Notice = "Calibration needs a living player in a match."; return false; }
-    Hands.CalibrationPanel.WristPreviewHand = Clamp(MenuHand, 0, 1);
-    // Native closes a menu by cancelling bridge controls at the render boundary.
-    // Reopen on a later game tick after that cleanup, or it cancels the selector.
+        Reason = "Start a match first: this needs you alive in a game.";
+    else
+    {
+        Hands.CalibrationPanel.WristPreviewHand = Clamp(MenuHand, 0, 1);
+        Reason = Hands.CalibrationPanel.CalibrationBlock(CalibrationPage);
+    }
+    `log("KF2VR_CALIBRATION open page=" $ CalibrationPage @ "reason=" $ Reason);
+    if (Reason != "") { Notice = Reason; return false; }
+    // Native closes a menu by cancelling bridge controls, which would also
+    // cancel the page's selector, so the page opens only once the hands run
+    // again. A paused game never runs them: unpause now, not afterwards.
     Hands.ReleaseControls();
     PendingCalibrationPage = CalibrationPage;
     PendingCalibrationEpoch = NativeMenuTransitionEpoch;
-    PendingCalibrationUntil = PC.WorldInfo.RealTimeSeconds + 3;
+    PendingCalibrationStart = PC.WorldInfo.RealTimeSeconds;
+    PendingCalibrationUntil = PendingCalibrationStart + 3;
+    PendingCalibrationOpened = 0;
+    PendingCalibrationSample = -1;
     bCalibrationPending = true;
     NativeShellActive = 0;
     if (PC.MyGFxManager != None) PC.MyGFxManager.CloseMenus(true);
+    ReleasePause();
+    if (PC.WorldInfo.NetMode == NM_Standalone && PC.WorldInfo.Pauser != None) PC.SetPause(false);
     RefreshMenuState();
     Hands.RefreshMenuState();
     return true;
@@ -2177,26 +2192,59 @@ function bool OpenCalibration(int CalibrationPage)
 
 function CompletePendingCalibration()
 {
+    local string Reason;
+    local VRDualHandInput Input;
+    local float Now;
     if (!bCalibrationPending) return;
+    Reason = "Calibration couldn't open. Try again.";
     if (LivingView() && Hands != None && Hands.CalibrationPanel != None
         && PC.WorldInfo.RealTimeSeconds < PendingCalibrationUntil)
     {
-        if (NativeMenuTransitionEpoch == PendingCalibrationEpoch || NativeMenuActive != 0) return;
-        bCalibrationPending = false;
+        Now = PC.WorldInfo.RealTimeSeconds;
+        if (PendingCalibrationOpened > 0)
+        {
+            if (Hands.CalibrationPanel.CalibrationOpen())
+            {
+                // Still open after the menu's own cleanup: done.
+                if (Now - PendingCalibrationOpened < 0.3) return;
+                `log("KF2VR_CALIBRATION kept page=" $ PendingCalibrationPage);
+                bCalibrationPending = false;
+                return;
+            }
+            `log("KF2VR_CALIBRATION cancelled after=" $ (Now - PendingCalibrationOpened) @ "page=" $ PendingCalibrationPage);
+            PendingCalibrationOpened = 0;
+            PendingCalibrationSample = -1;
+        }
+        if (NativeMenuActive != 0 || Hands.NativeMenuInputBlocked != 0) return;
+        if (NativeMenuTransitionEpoch == PendingCalibrationEpoch && Now - PendingCalibrationStart < 0.5) return;
+        // A few hand updates first, so every close transition has run.
+        Input = Hands.HandInventory != None ? Hands.HandInventory.Input : None;
+        if (Input == None) return;
+        if (PendingCalibrationSample < 0 || Input.InputSample < PendingCalibrationSample)
+        { PendingCalibrationSample = Input.InputSample; return; }
+        if (Input.InputSample - PendingCalibrationSample < 3) return;
         Hands.RefreshMenuState();
         if (Hands.CalibrationPanel.ReopenCalibration(PendingCalibrationPage))
         {
-            ReleasePause();
+            `log("KF2VR_CALIBRATION opened page=" $ PendingCalibrationPage @ "wait=" $ (Now - PendingCalibrationStart));
+            PendingCalibrationOpened = Now;
             RefreshMenuState();
-            return;
         }
+        return;
     }
+    if (Hands != None && Hands.CalibrationPanel != None && Hands.CalibrationPanel.ReopenFailure != "")
+        Reason = Hands.CalibrationPanel.ReopenFailure;
+    `log("KF2VR_CALIBRATION failed page=" $ PendingCalibrationPage @ "blocked="
+        $ (Hands != None ? Hands.NativeMenuInputBlocked : -1) @ "paused=" $ (PC.WorldInfo.Pauser != None)
+        @ "epoch=" $ PendingCalibrationEpoch $ "/" $ NativeMenuTransitionEpoch @ "reason=" $ Reason);
     bCalibrationPending = false;
     NativeShellActive = 1;
     PressedRow = -1;
+    if (LivingView() && PC.WorldInfo.NetMode == NM_Standalone && PC.WorldInfo.Pauser == None)
+        bOwnedPause = PC.SetPause(true);
     RefreshMenuState();
     if (Hands != None) Hands.RefreshMenuState();
-    Notice = "Calibration couldn't open. Keep your pointing hand tracked and try again.";
+    Notice = Reason;
 }
 
 function TrainingCommand(string Command)

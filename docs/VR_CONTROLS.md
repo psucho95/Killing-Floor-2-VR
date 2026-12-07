@@ -1028,12 +1028,14 @@ No mutate commands are required during normal headset play.
    - **PLAYER / HUD**: Navigates to player baseline and HUD calibration.
    - **MENU PLACEMENT**: Navigates to spatial menu geometry adjustments.
    - **Square panel (grid mode)**: GUN FIT from the grid or the VR menu opens as
-     one square panel instead of the two columns. Point with either hand and
-     pull/release that trigger: PITCH -/+, YAW -/+, ROLL -/+, RESET GUN FIT,
-     TARGET 5/10/20 M, CLOSE. The pointed button's one-line description shows
-     below; the held gun draws a red laser from its muzzle along the shot.
-     **Gesture**: grip the held gun's barrel or fore-end with the other hand and
-     turn it; the aim offset follows (degrees shown live) and is saved on release.
+     one square panel instead of the two columns. With a gun in hand the right
+     stick moves the gun in the hand (the hand-position-on-grip offset, shared
+     with CALIBRATE HANDS) and, with the left trigger held, tilts it (PITCH and
+     YAW); the panel highlights the current mode. Saved when the stick centres.
+     Point with the right hand and pull/release its trigger: ROLL -/+, RESET GUN
+     FIT, TARGET 5/10/20 M, CLOSE (or Y/B). The gun draws a red laser from its
+     muzzle along the shot. With no gun the panel only asks for one: the weapon
+     hand stays free to draw, and editing starts once a gun is held.
      The classic wheel keeps the two-column page.
 
 **Grab-to-place** (VR menu > GRAPHICS & HUD > CALIBRATE MENU, WATCH & AMMO

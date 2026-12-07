@@ -37,13 +37,13 @@ var float NextPracticeScan;
 // player drops both hands to the hips, and a steady half second of that pose
 // sets the sidearm holsters (docs/re/ARIZONA_SUNSHINE_2_RIG.md).
 
-// GUN FIT by gesture: while the square GUN FIT page is open, the free hand
-// squeezing the held gun's barrel turns the gun in the gun hand; the aim
-// offset follows and is saved on release. Directions are in the gun hand's
-// raw controller frame, the frame the offset itself rotates in.
-var int FitGunHand, FitGrabHand, FitGripMask;
-var vector FitStartDir, FitStartUp;
-var quat FitStartCorrection;
+// GUN FIT by stick, while the square GUN FIT page is open with a gun in hand:
+// the right stick moves the gun in the hand (HandWristAdjust), or tilts it
+// with the left trigger held. Saved when the stick centres or the page closes.
+var bool bFitDirty;
+var float FitTime;
+// Why the last ReopenCalibration failed, for the VR menu's notice line.
+var string ReopenFailure;
 // Grab-to-place (VR menu): -1 off, 0 the VR menu panel, 1 the gun's ammo
 // counter, 2 the wristwatch. Runs on the PlacePage hint selector.
 var int PlaceKind, PlaceGrabHand, PlaceGripMask, PlaceStickDir;
@@ -276,7 +276,7 @@ function Update()
 
     UpdateWristInspection(0.016);
     UpdateBaselineCapture();
-    UpdateFitGesture();
+    UpdateFit();
     UpdatePlacement();
 
     // The preview deliberately closed the menu; bring the page back with the
@@ -382,11 +382,16 @@ function bool ReopenCalibration(int Page)
     local VRDualHandInput I;
     local int H;
 
+    ReopenFailure = "Your VR hands aren't ready yet. Try again.";
     if (Bridge == None || Bridge.HandInventory == None) return false;
     I = Bridge.HandInventory.Input;
     if (I == None || !I.ContextValid()) return false;
     H = Clamp(WristPreviewHand, 0, 1);
+    ReopenFailure = "Can't start: the " $ (H == 0 ? "left" : "right") $ " controller isn't tracked.";
     if ((Bridge.NativeValidMask & (1 << H)) == 0) return false;
+    ReopenFailure = "Can't start: that hand is busy with a grab or a reload.";
+    if (I.Inventory.HasWorldGrab(H) || (I.Reloads != None && I.Reloads.OwnsHand(H))) return false;
+    ReopenFailure = "The panel couldn't be shown. Try again.";
 
     I.InputState[H].bSelectorOpen = true;
     I.EnsureSelectors();
@@ -403,6 +408,7 @@ function bool ReopenCalibration(int Page)
     I.bSelectionArmed = false;
     I.EndSprint();
     DisarmTriggers();
+    ReopenFailure = "";
     return true;
 }
 
@@ -1323,6 +1329,7 @@ function FitPreview(VRHandSelector S)
     local VRWeaponRuntime R;
 
     if (DownrangeTargetDistance <= 0) DownrangeTargetDistance = 500.0;
+    if (S.FitWaiting()) return;
 
     Target = Bridge.HeadPosition + S.AxisForward * DownrangeTargetDistance;
 
@@ -1346,8 +1353,6 @@ function FitPreview(VRHandSelector S)
             Bridge.DrawDebugLine(AimStart, AimStart + AimDir * (DownrangeTargetDistance + 200), 255, 40, 40, false);
             HitActor = Bridge.Trace(HitLoc, HitNorm, AimStart + AimDir * (DownrangeTargetDistance + 200), AimStart, false);
             if (HitActor != None) Bridge.DrawDebugBox(HitLoc, vect(2, 2, 2), 255, 40, 40, false);
-            if (FitGrabHand >= 0 && FitGunHand == H)
-                Bridge.DrawDebugLine(Bridge.Hands[H].Position, Bridge.Hands[FitGrabHand].Position, 0, 255, 128, false);
         }
         else if (Bridge.Hands[H].Item != None)
         {
@@ -1449,19 +1454,15 @@ function MenuPlacementPreview(VRHandSelector S)
 }
 
 // ---------------------------------------------------------------------------
-// GUN FIT buttons and gesture (the square page in VRHandSelector).
+// GUN FIT buttons and stick (the square page in VRHandSelector).
 
 function FitButton(int I)
 {
     switch (I)
     {
-    case 0: Bridge.FirearmAimPitchDegrees = FClamp(Bridge.FirearmAimPitchDegrees - 1, -80, 80); break;
-    case 1: Bridge.FirearmAimPitchDegrees = FClamp(Bridge.FirearmAimPitchDegrees + 1, -80, 80); break;
-    case 2: Bridge.FirearmAimYawDegrees = FClamp(Bridge.FirearmAimYawDegrees - 1, -80, 80); break;
-    case 3: Bridge.FirearmAimYawDegrees = FClamp(Bridge.FirearmAimYawDegrees + 1, -80, 80); break;
     case 4: Bridge.FirearmAimRollDegrees = FClamp(Bridge.FirearmAimRollDegrees - 1, -80, 80); break;
     case 5: Bridge.FirearmAimRollDegrees = FClamp(Bridge.FirearmAimRollDegrees + 1, -80, 80); break;
-    case 6: ApplyProfileDefaultFit(); return;
+    case 6: Bridge.HandWristAdjust = vect(0,0,0); ApplyProfileDefaultFit(); Bridge.SavePreferences(); return;
     case 7:
         if (DownrangeTargetDistance <= 250) DownrangeTargetDistance = 500;
         else if (DownrangeTargetDistance <= 500) DownrangeTargetDistance = 1000;
@@ -1473,7 +1474,7 @@ function FitButton(int I)
 }
 
 // The aim offset to every presenter without writing the config (per frame
-// while the gesture turns the gun); SyncAimDegrees saves.
+// while the stick tilts the gun); SyncAimDegrees saves.
 function SyncAimLive()
 {
     local int N;
@@ -1503,17 +1504,12 @@ function bool FitPageOpen()
     return false;
 }
 
-// The firearm the fit applies to: the gun being turned, else the first held.
+// The hand holding the firearm the fit applies to, or -1.
 function int FitGun()
 {
     local VRWeaponRuntime R;
     local int H;
     if (Bridge.HandInventory == None || Bridge.HandInventory.Registry == None) return -1;
-    if (FitGrabHand >= 0 && FitGunHand >= 0)
-    {
-        R = Bridge.HandInventory.Registry.GetPrimary(FitGunHand);
-        if (R != None && R.Presenter != None) return FitGunHand;
-    }
     for (H = 0; H < 2; ++H)
     {
         R = Bridge.HandInventory.Registry.GetPrimary(H);
@@ -1522,103 +1518,89 @@ function int FitGun()
     return -1;
 }
 
-// The free hand's palm on the barrel or fore-end: near the line from the
-// trigger grip to the muzzle, ahead of the grip, or at the support contact.
-function bool BarrelContact(VRWeaponRuntime R, int H)
+function bool FitEditing()
 {
-    local vector Grip, Axis, Palm, Zone;
-    local quat ZoneQ;
-    local float Length, T;
-    if (R == None || R.Presenter == None || R.Presenter.NativeWeaponReady == 0) return false;
-    Palm = Bridge.PalmPosition(H);
-    if (R.Presenter.GetSupportGripWorld(R.Item, Zone, ZoneQ) && VSize(Palm - Zone) <= 18) return true;
-    Grip = R.Presenter.PrimaryGripWorld();
-    Axis = R.Presenter.FireLocation - Grip;
-    Length = VSize(Axis);
-    if (Length < 5) return false;
-    T = ((Palm - Grip) dot Axis) / (Length * Length);
-    if (T < 0.15 || T > 1.3) return false;
-    return VSize(Palm - (Grip + Axis * FClamp(T, 0, 1))) <= 14;
+    return FitPageOpen() && FitGun() >= 0;
 }
 
-function rotator FitCorrection()
+function bool FitTilting()
 {
-    local rotator C;
-    C.Pitch = int(FClamp(Bridge.FirearmAimPitchDegrees, -80, 80) * 65536.0 / 360.0);
-    C.Yaw = int(FClamp(Bridge.FirearmAimYawDegrees, -80, 80) * 65536.0 / 360.0);
-    C.Roll = int(FClamp(Bridge.FirearmAimRollDegrees, -80, 80) * 65536.0 / 360.0);
-    return C;
+    return (Bridge.NativeValidMask & Bridge.NativeTriggerActiveMask & 1) != 0 && Bridge.LeftTriggerValue >= 0.4;
 }
 
-function UpdateFitGesture()
+function float FitAxis(float V)
+{
+    if (V != V || Abs(V) > 1 || Abs(V) < 0.15) return 0;
+    return (V > 0 ? 1.0 : -1.0) * Square((Abs(V) - 0.15) / 0.85);
+}
+
+function UpdateFit()
+{
+    local float X, Y, Now, Delta;
+    local int Gun;
+    if (Bridge == None) return;
+    Now = Bridge.WorldInfo.RealTimeSeconds;
+    Delta = FClamp(Now - FitTime, 0, 0.1);
+    FitTime = Now;
+    Gun = FitPageOpen() ? FitGun() : -1;
+    if (FitPageOpen()) Bridge.HandInventory.Input.UpdateFitHands(Gun >= 0);
+    if (Gun >= 0 && (Bridge.NativeValidMask & Bridge.NativeStickActiveMask & 2) != 0)
+    {
+        X = FitAxis(Bridge.RightStickX);
+        Y = FitAxis(Bridge.RightStickY);
+    }
+    if (X == 0 && Y == 0)
+    {
+        if (bFitDirty) { bFitDirty = false; SyncAimDegrees(); }
+        return;
+    }
+    bFitDirty = true;
+    if (FitTilting())
+    {
+        Bridge.FirearmAimPitchDegrees = FClamp(Bridge.FirearmAimPitchDegrees + Y * Delta * 25, -80, 80);
+        Bridge.FirearmAimYawDegrees = FClamp(Bridge.FirearmAimYawDegrees + X * Delta * 25, -80, 80);
+        SyncAimLive();
+        return;
+    }
+    // The offset is in the right hand's frame; the left hand mirrors its Y.
+    Bridge.HandWristAdjust.Y = FClamp(Bridge.HandWristAdjust.Y + X * Delta * (Gun == 0 ? -5.0 : 5.0), -10, 10);
+    Bridge.HandWristAdjust.Z = FClamp(Bridge.HandWristAdjust.Z + Y * Delta * 5, -10, 10);
+}
+
+// Why this calibration page cannot start now, or "".
+function string CalibrationBlock(int Page)
 {
     local VRWeaponRuntime R;
-    local int P, O, Bit;
-    local bool Down;
-    if (Bridge == None) return;
-    P = FitPageOpen() ? FitGun() : -1;
-    if (P < 0) { EndFitGrab(); FitGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask; return; }
-    O = 1 - P;
-    Bit = 1 << O;
-    R = Bridge.HandInventory.Registry.GetPrimary(P);
-    Down = (Bridge.NativeValidMask & Bridge.NativeGripMask & Bit) != 0;
-    if (FitGrabHand < 0)
+    local int H;
+    local vector Position, Bone;
+    local quat RootQ;
+    if (Bridge == None || Bridge.HandInventory == None || Bridge.HandInventory.Input == None)
+        return "Your VR hands aren't ready yet. Close the menu and try again.";
+    H = Clamp(WristPreviewHand, 0, 1);
+    if ((Bridge.NativeValidMask & (1 << H)) == 0)
+        return "Can't start: the " $ (H == 0 ? "left" : "right") $ " controller isn't tracked.";
+    if (Page == 101 || Page == 6)
     {
-        if (Down && (FitGripMask & Bit) == 0 && (Bridge.NativeValidMask & (1 << P)) != 0 && BarrelContact(R, O))
-        {
-            FitGunHand = P; FitGrabHand = O;
-            FitStartDir = Normal((Bridge.Hands[O].Position - Bridge.Hands[P].Position) << HandRaw(P));
-            FitStartUp = (vect(0,0,1) >> HandRaw(O)) << HandRaw(P);
-            FitStartCorrection = QuatFromRotator(FitCorrection());
-            if (Bridge.HandInventory.Input != None) Bridge.HandInventory.Input.Grenade.Pulse(O, 0.2, 0.04);
-        }
+        if (!ReadoutPose(H, Position, Bone, RootQ)) return "Take a gun in your hand first, then choose this again.";
+        R = Bridge.HandInventory.GetHeldForHand(H);
+        if (R == None || R.Item == None || !R.Item.UsesAmmo()) return "The held weapon has no ammo counter. Take a gun first.";
+        if (Page == 6 && !Bridge.bWeaponAmmoReadouts) return "The ammo counter is off. Turn it on in the HUD settings first.";
     }
-    else if (!Down || FitGunHand != P || (Bridge.NativeValidMask & (1 << P)) == 0) EndFitGrab();
-    else ApplyFitGrab();
-    FitGripMask = Bridge.NativeValidMask & Bridge.NativeGripMask;
+    if ((Page == 102 || Page == 7) && !Bridge.bWristwatchHUD)
+        return "The wristwatch is off. Turn it on in the HUD settings first.";
+    return "";
 }
 
-// Swing: the barrel follows the gripping hand around the gun hand. Twist:
-// the gripping hand's roll about that line rolls the gun.
-function ApplyFitGrab()
+// A calibration page is open on either hand.
+function bool CalibrationOpen()
 {
-    local vector D, U0, U, A, B;
-    local quat Swing, NewQ;
-    local rotator NewR;
-    local float Twist;
-    D = (Bridge.Hands[FitGrabHand].Position - Bridge.Hands[FitGunHand].Position) << HandRaw(FitGunHand);
-    if (VSize(D) < 4) return;
-    D = Normal(D);
-    Swing = QuatFindBetween(FitStartDir, D);
-    U0 = QuatRotateVector(Swing, FitStartUp);
-    U = (vect(0,0,1) >> HandRaw(FitGrabHand)) << HandRaw(FitGunHand);
-    A = U0 - D * (U0 dot D);
-    B = U - D * (U dot D);
-    Twist = (VSize(A) > 0.1 && VSize(B) > 0.1) ? Atan2((A cross B) dot D, A dot B) : 0.0;
-    NewQ = QuatProduct(QuatFromAxisAndAngle(D, Twist), QuatProduct(Swing, FitStartCorrection));
-    NewR = Normalize(QuatToRotator(NewQ));
-    Bridge.FirearmAimPitchDegrees = FClamp(NewR.Pitch * 360.0 / 65536.0, -80, 80);
-    Bridge.FirearmAimYawDegrees = FClamp(NewR.Yaw * 360.0 / 65536.0, -80, 80);
-    Bridge.FirearmAimRollDegrees = FClamp(NewR.Roll * 360.0 / 65536.0, -80, 80);
-    SyncAimLive();
-}
-
-function EndFitGrab()
-{
-    if (FitGrabHand < 0) return;
-    if (Bridge.HandInventory != None && Bridge.HandInventory.Input != None)
-        Bridge.HandInventory.Input.Grenade.Pulse(FitGrabHand, 0.12, 0.03);
-    FitGrabHand = -1;
-    SyncAimDegrees();
-}
-
-function string FitGestureLabel()
-{
-    local int P;
-    if (FitGrabHand >= 0) return "TURNING THE GUN - LET GO TO KEEP IT";
-    P = FitGun();
-    if (P < 0) return "HOLD A GUN TO SEE ITS LASER";
-    return "OR GRIP THE BARREL WITH YOUR " $ (P == 0 ? "RIGHT" : "LEFT") $ " HAND AND TURN THE GUN";
+    local VRDualHandInput I;
+    local int H;
+    I = Bridge.HandInventory != None ? Bridge.HandInventory.Input : None;
+    if (I == None) return false;
+    for (H = 0; H < 2; ++H)
+        if (I.IsSelectorOpen(H) && I.Selectors[H] != None && I.Selectors[H].MenuPage != 0) return true;
+    return false;
 }
 
 function string FitHint()
@@ -1940,8 +1922,6 @@ function PlacementPreview(VRHandSelector S)
 
 defaultproperties
 {
-    FitGunHand=-1
-    FitGrabHand=-1
     PlaceKind=-1
     PlaceGrabHand=-1
 }

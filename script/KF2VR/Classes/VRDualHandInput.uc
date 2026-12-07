@@ -346,6 +346,33 @@ function OpenPagePartner(int Host, int Page)
     Bridge.NativeSelectorCapture = Bridge.NativeSelectorCapture | (1 << Other);
 }
 
+// GUN FIT's hands. Editing a held gun takes both. With no gun the page waits
+// on the off hand alone, so the weapon hand can draw one.
+function UpdateFitHands(bool bEditing)
+{
+    local int Host;
+    if (PageHost < 0 || PageHost > 1) return;
+    Host = PageHost;
+    if (!bEditing && (Bridge.NativeValidMask & (2 - Clamp(Bridge.PreferredWeaponHand, 0, 1))) != 0)
+        Host = 1 - Clamp(Bridge.PreferredWeaponHand, 0, 1);
+    else if (!IsSelectorOpen(Host)) Host = 1 - Host;
+    if (Host != PageHost && IsSelectorOpen(Host) && Selectors[Host] != None && Selectors[Host].FitPage()
+        && Selectors[1 - Host] != None)
+    {
+        Selectors[Host].AdoptPanel(Selectors[1 - Host]);
+        PageHost = Host;
+    }
+    if (bEditing)
+    {
+        if (IsSelectorOpen(PageHost) && !IsSelectorOpen(1 - PageHost)) OpenPagePartner(PageHost, 1);
+    }
+    else if (SharedPage())
+    {
+        CloseSelector(1 - PageHost);
+        Selectors[1 - PageHost].HideSelector();
+    }
+}
+
 // The selector a hand points at and confirms on.
 function VRHandSelector SelectorPanel(int Hand)
 {
@@ -1018,9 +1045,10 @@ function UpdateLocomotion(float RealDelta)
     local float X, Y, Magnitude, Yaw, RawX;
     local vector Direction;
     local rotator Reference;
-    local bool bTeleportMode, bRunNow, bSmoothTurn;
+    local bool bTeleportMode, bRunNow, bSmoothTurn, bFitEdit;
     local VRSessionUI Session;
     MoveHand = Clamp(Bridge.MovementHand, 0, 1);
+    bFitEdit = Bridge.CalibrationPanel != None && Bridge.CalibrationPanel.FitEditing();
     Session = Bridge.MenuSession();
     bSmoothTurn = Session != None && !Session.bSnapTurn;
     // Teleport replaces the walk, not the turn. The turn stick keeps working
@@ -1039,7 +1067,9 @@ function UpdateLocomotion(float RealDelta)
     {
         Bit = 1 << Hand;
         // Grab-to-place reads both sticks for size, so neither walks then.
-        if (IsSelectorOpen(Hand) && (Hand != MoveHand || (Bridge.CalibrationPanel != None && Bridge.CalibrationPanel.PlacementActive())))
+        // GUN FIT's right stick moves or tilts the held gun.
+        if ((IsSelectorOpen(Hand) && (Hand != MoveHand || (Bridge.CalibrationPanel != None && Bridge.CalibrationPanel.PlacementActive())))
+            || (Hand == 1 && bFitEdit))
         {
             // Releasing a latched selector with its stick still displaced
             // must not turn into a movement or turn edge.
@@ -1125,7 +1155,7 @@ function UpdateLocomotion(float RealDelta)
     Hand = 1 - MoveHand;
     Bit = 1 << Hand;
     if ((Bridge.NativeValidMask & Bridge.NativeStickClickActiveMask & Bridge.NativeStickClickMask & Bit) != 0
-        && !InputState[Hand].bStickWasDown && InputState[Hand].bStickArmed)
+        && !InputState[Hand].bStickWasDown && InputState[Hand].bStickArmed && !(Hand == 1 && bFitEdit))
     {
         if (IsSelectorOpen(MoveHand))
         {
