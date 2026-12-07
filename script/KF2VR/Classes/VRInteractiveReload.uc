@@ -62,6 +62,10 @@ var int PouchRounds, PouchSeatedRounds;
 // go in one by one while the hand stays at the port (0 = not continuing).
 var float HandfulNext, NextDryFireBuzz;
 const HandfulInterval = 0.3;
+// BELT RELOAD: dwell start, next shell, port at the pouch, and whether this
+// session was started there (leaving then ends it).
+var float BeltSince, BeltNext;
+var bool bBeltNear, bBeltSession, bPrimaryLeverHeld;
 var VRM32Action M32Action;
 var VRReloadFinishAction FinishAction;
 var VRCylinderSession DualCylinders[2];
@@ -2205,6 +2209,7 @@ function RebindShellCarry(VRWeaponRuntime R, int Hand)
     // Keep the exact lever phase/travel and paid shells, only rebase input.
     CancelLeverGrip(true);
     bLeverPrimaryGripBlocked = false;
+    bPrimaryLeverHeld = false;
     // Receipts survive independently of the session; keep its exact removal
     // associated with the new carrying hand, including an in-flight reply.
     if (Hand != GunHand && MagazineRemovals[GunHand].Gun == Gun)
@@ -4081,6 +4086,7 @@ function Update(float Delta)
         for (Hand = 0; Hand < 2 && !bActive; ++Hand) TryTwoHandHandoff(Hand);
         for (Hand = 0; Hand < 2 && !bActive; ++Hand) TryResumeLoad(Hand);
         if (!bActive) TryPumpPortReload();
+        if (!bActive) TryBeltReload();
         if (!bActive) TryPouchReload();
         // A pouch request may already have begun and handed over ammunition.
         // Beginning that session again discards the first grab's carry state.
@@ -4236,6 +4242,8 @@ function Update(float Delta)
     Anim = RegularClip(InsertAnimName());
     if (!(bSeated && Runtime.TracksMagazineFeed()) && Anim != InsertAnim && !SampleInsert(Anim) && (MagazineProfileIndex >= 0 || class'VRPumpCatalog'.static.Covers(Gun)))
     { RejectSession("clip-changed"); return; }
+    UpdateBeltReload();
+    if (!bActive) return;
     GateTimers(Delta);
     if (!bActive || TryCompleteWithHands()) return;
     UpdateHand();
@@ -4625,6 +4633,7 @@ function Begin(VRWeaponRuntime R, int Hand, optional bool bEmptyEject, optional 
     bLoadedHidden = false; bSpareHidden = false; bFeedHidden = false;
     Credits = 0; HandMode = 0; bInZone = false; ZoneStep = 0; bPulledBack = false; RackPull = 0;
     PouchRounds = 0; PouchSeatedRounds = 0; HandfulNext = 0;
+    bBeltSession = false; BeltNext = 0; bPrimaryLeverHeld = true;
     bSeated = false; SeatedAt = 0; DropStart = 0;
     ClearReleasedProps();
     CarryMotion.Reset();
@@ -4707,6 +4716,9 @@ function Begin(VRWeaponRuntime R, int Hand, optional bool bEmptyEject, optional 
             PlaceLever();
             LeverHold = 0;
         }
+        // FLICK: the lever opens by itself, stays open through the loading
+        // and the flick afterwards closes it.
+        else if (FlickLever()) CompleteLeverStage();
         else PauseStock();
     }
     bNotchLock = bEmptyStart && MagazineProfileIndex >= 0 && ActionKind == 3;
@@ -5260,7 +5272,7 @@ function bool TryCloseEmptyPump()
 // Keep ReloadAmountLeft intact for stock ServerSyncReload on leaving the state.
 function bool TryCloseShellReload()
 {
-    if (!bShells || !class'VRPumpCatalog'.static.PumpAction(Gun)
+    if (!bShells || bBeltNear || !class'VRPumpCatalog'.static.PumpAction(Gun)
         || !bAwaitAmmo || Credits != 0 || HandMode != 0
         // With a cycle owed, a hand that left the fore-end and came back to
         // stroke it ends loading at once (never the empty port's first shell).
@@ -5717,6 +5729,9 @@ function int HandfulSpace()
 function int HandfulRounds()
 {
     local int Space;
+    // A gripped lever must close after its first round, with the loading hand
+    // back on the fore-end.
+    if (LeverPath != None && LeverPath.Amount > 0.5 && !FlickLever()) return 1;
     if (Gun.Class == class'KFWeap_GrenadeLauncher_M32' || bPumpFirstShell || BreakAction.Gun == Gun
         || (Gun.Class == class'KFWeap_Shotgun_M4' && Left(string(InsertAnim), 17) ~= "Reload_Open_Shell")) return 1;
     Space = HandfulSpace();
@@ -5882,6 +5897,78 @@ function bool BoltHeldOpen(VRWeaponRuntime R)
     return R != None && class'VRBreakAction'.static.BoltOpening(R.Item) && R.CanStartReload()
         && ManualAction != None && ManualAction.Gun == R.Item && ManualAction.Runtime == R
         && ManualAction.bOpened && ManualAction.Amount > 0.5;
+}
+
+// BELT RELOAD: the loading port of a held pump, near either pouch.
+function bool PortAtBelt(KFWeapon W, bool bWas)
+{
+    local vector P;
+    local name Root;
+    if (W == None || W.MySkelMesh == None || Pump == None || Pump.Gun != W) return false;
+    Root = Pump.RootBone;
+    P = W.MySkelMesh.GetBoneLocation(Root)
+        + QuatRotateVector(W.MySkelMesh.GetBoneQuaternion(Root), vect(14,0,0)) * Pump.GunScale();
+    return FMin(VSize(P - BeltPositionFor(0)), VSize(P - BeltPositionFor(1))) <= BeltRadius * (bWas ? 1.25 : 1.0);
+}
+
+// A loaded gun only: the empty gun's first shell stays a hand-loaded port
+// shell and its pump stroke.
+function TryBeltReload()
+{
+    local VRWeaponRuntime R;
+    local int Hand;
+    bBeltNear = false;
+    if (Pump == None || Pump.Runtime == None) { BeltSince = 0; return; }
+    R = Pump.Runtime;
+    Hand = R.PrimaryHand;
+    if (!Bridge.bBeltReload || R.Item == None || Hand < 0 || !class'VRPumpCatalog'.static.PumpAction(R.Item)
+        || !R.Item.HasAmmo(0) || (Bridge.NativeValidMask & (1 << Hand)) == 0 || TriggerDown(Hand)
+        || Pump.Pull > 0.5 || R.PumpPortStage != 0 || !R.CanStartReload() || !CanStartPouchReload(R)
+        || (!R.Item.bInfiniteSpareAmmo && ReserveForHUD(R.Item) <= 0)
+        || (HandBusy(1 - Hand) && InputOwner.Inventory.GetHeldForHand(1 - Hand) != R)
+        || !PortAtBelt(R.Item, BeltSince > 0)) { BeltSince = 0; return; }
+    if (BeltSince == 0) BeltSince = Now();
+    // A gun merely passing the belt does not start.
+    if (Now() - BeltSince < 0.3) return;
+    BeltSince = 0;
+    R.StartAction(class'KFWeapon'.const.RELOAD_FIREMODE);
+    R.Item.StopFire(class'KFWeapon'.const.RELOAD_FIREMODE);
+    if (!MagazineReloading(R.Item)) return;
+    Begin(R, Hand);
+    bBeltSession = bActive && Gun == R.Item;
+    bBeltNear = bBeltSession;
+}
+
+// Each shell is an ordinary Seat (credits, stock timers, cue and haptics),
+// taken from reserve without a carried prop. Leaving the belt stops.
+function UpdateBeltReload()
+{
+    local int SavedMode;
+    bBeltNear = Bridge.bBeltReload && bShells && class'VRPumpCatalog'.static.PumpAction(Gun)
+        && !bPumpFirstShell && !bPartialShellClose && !bAwaitRack && Gun.HasAmmo(0)
+        && Runtime.PrimaryHand == GunHand && (HandMode == 0 || HandMode == 2)
+        && PortAtBelt(Gun, bBeltNear);
+    if (!bBeltNear)
+    {
+        // Shells already in (credited) land first; then loading is over.
+        if (bBeltSession && bAwaitAmmo && bTimersPaused && Credits == 0 && !bAmmoStepPaid && HandMode != 1 && HandMode != 4
+            && !PortAtBelt(Gun, true))
+        {
+            Gun.ClearTimer('ReloadAmmoTimer'); Gun.ClearTimer('ReloadStatusTimer');
+            ResumeStock();
+            Gun.AbortReload();
+            Finish("belt-left");
+        }
+        return;
+    }
+    if (Now() < BeltNext || !bInsertSampled || !NeedsAmmo()) return;
+    BeltNext = Now() + HandfulInterval;
+    SavedMode = HandMode;
+    TakeAmmo(OffHand(), true);
+    if (HandMode != 1) { HandMode = SavedMode; return; }
+    PouchRounds = 1;
+    Seat();
+    if (bActive) { HandMode = SavedMode; CarryMotion.Reset(); HandfulNext = 0; }
 }
 
 function TryPumpPortReload()
@@ -6127,7 +6214,7 @@ function Seat()
     {
         if (LeverPath != None && LeverPath.Amount > 0.5)
         {
-            LeverHold = 2;
+            if (!FlickLever()) LeverHold = 2;
             // This round is loaded, but the open action still must close,
             // including after a stow or automatic busy-hand handoff.
             Runtime.bManualPumpPending = true;
@@ -6489,7 +6576,13 @@ function bool UpdatePrimaryLever()
     local bool bGrip;
     local vector P;
     local float Proposed;
+    local bool bRegrip;
     bGrip = GripDown(GunHand);
+    // Taking the grip again finishes a closing stroke that was let go.
+    bRegrip = bGrip && Runtime.PrimaryHand == GunHand;
+    if (bRegrip && !bPrimaryLeverHeld && LeverHold == 2 && (HandMode == 0 || HandMode == 2))
+    { bPrimaryLeverHeld = true; CompleteLeverStage(); return true; }
+    bPrimaryLeverHeld = bRegrip;
     if (!bGrip) bLeverPrimaryGripBlocked = false;
     if (bLeverEngaged && LeverActionHand == GunHand)
     {
@@ -6578,6 +6671,58 @@ function PlaceLever()
     if (LeverHand != None) LeverHand.Place(LeverPath, LeverPath.Amount,
         RootLocation(vect(0,0,0)), RootQuat(QuatFromRotator(rot(0,0,0))), GunScale(),
         bLeverEngaged && InputOwner.ContextValid() && StillValid());
+}
+
+function bool FlickLever()
+{
+    return Bridge.LeverMode == 0 && class'VRManualAction'.static.PrimaryGripOnly(Gun);
+}
+
+// Finish the owed lever stage without a hand on it, as its stop would.
+function CompleteLeverStage()
+{
+    local vector P;
+    if (LeverPath == None || LeverHold == 0) return;
+    P = RootLocation(LeverPath.ContactLocal(LeverPath.Amount));
+    if (LeverHold == 1)
+    {
+        LeverPath.Amount = 1; Runtime.LeverCycleAmount = 1; Runtime.bLeverCycleOpen = true;
+        Audio.EmitCue(4, P);
+        class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.LeverOpen, 3);
+    }
+    else
+    {
+        LeverPath.Amount = 0; Runtime.LeverCycleAmount = 0; Runtime.bLeverCycleOpen = false;
+        Audio.EmitCue(5, P);
+        bRacked = true; bAwaitRack = false;
+        if (ManualAction != None) ManualAction.ReloadCompleted(Gun);
+        class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.Chambered, 3);
+    }
+    PlaceLever();
+    LeverHold = 0; CancelLeverGrip(true);
+    ResumeStock();
+}
+
+// X/A always finishes an open lever; false leaves the press to the reload.
+function bool FinishOpenLever(VRWeaponRuntime R)
+{
+    if (R == None || R.Item == None || !Bridge.bInteractiveReloads || Automatic(R)
+        || !class'VRManualAction'.static.PrimaryGripOnly(R.Item)) return false;
+    if (bActive && Runtime == R && LeverHold != 0)
+    {
+        if (HandMode != 0 && HandMode != 2) return false;
+        CompleteLeverStage();
+        return true;
+    }
+    if (!R.Item.HasAmmo(0) || ManualAction == None || ManualAction.Runtime != R
+        || !(R.bLeverCycleOpen || R.LeverCycleAmount > 0.05 || (R.bManualPumpPending && !R.CanStartReload()))) return false;
+    if (MagazineReloading(R.Item))
+    {
+        if (bActive && Runtime == R && (HandMode == 1 || HandMode == 4)) return false;
+        if (!StopShellReloadForCycle(R.Item)) return false;
+    }
+    ManualAction.ForceCycle();
+    return true;
 }
 
 // Grip the lever, swing it along its stock throw; full open lets the first

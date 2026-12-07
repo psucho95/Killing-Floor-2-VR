@@ -939,6 +939,9 @@ function float HandValue(name Key)
         case 'bEmptyTriggerReloads': return int(Hands != None ? Hands.bEmptyTriggerReloads : C.default.bEmptyTriggerReloads);
         case 'ReloadPreset': return (Hands != None ? Hands.ReloadPreset : C.default.ReloadPreset);
         case 'ShellsPerGrab': return (Hands != None ? Hands.ShellsPerGrab : C.default.ShellsPerGrab);
+        case 'PumpStroke': return C.static.PumpStrokeShare(Hands != None ? Hands.PumpStroke : C.default.PumpStroke);
+        case 'bBeltReload': return int(Hands != None ? Hands.bBeltReload : C.default.bBeltReload);
+        case 'LeverMode': return Hands != None ? Hands.LeverMode : C.default.LeverMode;
         case 'ReloadVibration': return (Hands != None ? Hands.ReloadHapticScale() : (C.default.bReloadVibrationSet ? FClamp(C.default.ReloadVibration, 0, 2) : 1.0));
         case 'bZedGrabEnabled': return int(Hands != None ? Hands.bZedGrabEnabled : C.default.bZedGrabEnabled);
         case 'bExperimentalInteractions': return int(Hands != None ? Hands.bExperimentalInteractions : C.default.bExperimentalInteractions);
@@ -1091,6 +1094,19 @@ function SetHandValue(name Key, float Value)
         case 'ShellsPerGrab':
             if (Hands != None) Hands.ShellsPerGrab = int(Value);
             else C.default.ShellsPerGrab = int(Value);
+            break;
+        case 'PumpStroke':
+            Value = FClamp(Round(Value * 10) / 10.0, 0.3, 1);
+            if (Hands != None) Hands.PumpStroke = Value;
+            else C.default.PumpStroke = Value;
+            break;
+        case 'bBeltReload':
+            if (Hands != None) Hands.bBeltReload = Value != 0;
+            else C.default.bBeltReload = Value != 0;
+            break;
+        case 'LeverMode':
+            if (Hands != None) Hands.LeverMode = int(Value != 0);
+            else C.default.LeverMode = int(Value != 0);
             break;
         case 'ReloadVibration':
             // Whole 10% steps; summed float steps must not drift.
@@ -1496,7 +1512,12 @@ function BuildMenuRows()
     case PAGE_RELOAD_FEEL:
         NextRow = 0;
         if (HandValue('bInteractiveReloads') != 0)
+        {
             AddNext("SHELLS PER GRAB: " $ ShellsPerGrabLabel(), MA_ShellsPerGrab, 0, 1);
+            AddNext("BELT RELOAD: " $ OnOff('bBeltReload'), MA_HandToggle, 0, 1, 'bBeltReload');
+            AddNext("LEVER ACTION: " $ (HandValue('LeverMode') != 0 ? "LEVER" : "FLICK"), MA_HandToggle, 0, 1, 'LeverMode');
+            AddNext("PUMP STROKE: " $ int(HandValue('PumpStroke') * 100 + 0.5) $ "%", MA_FadeTime, 10, 5, 'PumpStroke');
+        }
         AddNext("RELOAD VIBRATION: " $ int(HandValue('ReloadVibration') * 100 + 0.5) $ "%", MA_FadeTime, 10, 5, 'ReloadVibration');
         AddRow(8, "RESET RELOADS", MA_ResetCategory, PAGE_RELOAD_CUSTOMIZE, 3);
         AddBack(PAGE_RELOAD_CUSTOMIZE);
@@ -2022,6 +2043,7 @@ function ResetCategory(int Target)
         SetHandValue('bKeepChamberedRound', 0); SetHandValue('bLoseReloadAmmo', 0);
         SetHandValue('bRecoverMagazineAmmo', 0);
         SetHandValue('ShellsPerGrab', 0); SetHandValue('ReloadVibration', 1);
+        SetHandValue('PumpStroke', 0.5); SetHandValue('bBeltReload', 0); SetHandValue('LeverMode', 0);
         bApplyingReloadPreset = false;
         ApplyReloadPreset(0);
         Notice = "SAVED / Reloads reset to BUTTON.";

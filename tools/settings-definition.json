@@ -1424,6 +1424,87 @@
    "applies": "live"
   },
   {
+   "key": "bBeltReload",
+   "store": "hands",
+   "category": "Hands & Weapons",
+   "group": "Reloads",
+   "depth": "customize",
+   "label": "Belt reload",
+   "help": "Hold a pump shotgun's loading port at your ammo pouch to feed shells. An empty gun's first shell still goes in by hand.",
+   "owner": "player",
+   "requires": [
+    [
+     "bInteractiveReloads",
+     [
+      true
+     ]
+    ]
+   ],
+   "requires_reason": "Only with Manual or Realistic reloads",
+   "applies": "live"
+  },
+  {
+   "key": "LeverMode",
+   "store": "hands",
+   "category": "Hands & Weapons",
+   "group": "Reloads",
+   "depth": "customize",
+   "label": "Lever action",
+   "help": "How lever guns are cycled after a shot.",
+   "owner": "player",
+   "kind": "choice",
+   "choices": [
+    [
+     "0",
+     "Flick"
+    ],
+    [
+     "1",
+     "Lever"
+    ]
+   ],
+   "choice_help": {
+    "0": "Flick the gun hand's wrist down and back.",
+    "1": "Work the lever with both hands on the gun."
+   },
+   "requires": [
+    [
+     "bInteractiveReloads",
+     [
+      true
+     ]
+    ]
+   ],
+   "requires_reason": "Only with Manual or Realistic reloads",
+   "applies": "live"
+  },
+  {
+   "key": "PumpStroke",
+   "store": "hands",
+   "category": "Hands & Weapons",
+   "group": "Reloads",
+   "depth": "customize",
+   "label": "Pump stroke",
+   "help": "How far your hand moves for a full pump, as a share of the real travel.",
+   "owner": "player",
+   "kind": "number",
+   "min": 30,
+   "max": 100,
+   "step": 10,
+   "scale": 100,
+   "unit": "%",
+   "requires": [
+    [
+     "bInteractiveReloads",
+     [
+      true
+     ]
+    ]
+   ],
+   "requires_reason": "Only with Manual or Realistic reloads",
+   "applies": "live"
+  },
+  {
    "key": "ReloadVibration",
    "store": "hands",
    "category": "Hands & Weapons",

@@ -824,8 +824,16 @@ function CycleEjectRefused(VRWeaponRuntime R)
     LastAmmo = Gun.AmmoCount[0];
 }
 
+// Hand travel per unit of fore-end travel: PUMP STROKE, with a 3 UU floor for
+// a full stroke so two-hand aiming jitter cannot work the action.
+function float StrokeScale()
+{
+    return FMax(ThrowScale * class'VRHandsBridge'.static.PumpStrokeShare(Bridge.PumpStroke), 3.0 / FMax(Travel, 0.1));
+}
+
 function UpdateHand()
 {
+    local float Stroke;
     local int Hand;
     local bool bTrigger, bTriggerActive, bGrip, bSupport, bHeld;
     local vector P;
@@ -858,7 +866,7 @@ function UpdateHand()
         bRebaseHand = false;
         if (!CanStartStroke() || !bSupport) { CancelHand(GunHand); return; }
         bBySupport = true; bByGrip = false; bEngaged = true;
-        StartX = X + Pull * ThrowScale;
+        StartX = X + Pull * StrokeScale();
         Motion.Begin(LocalHandPosition(), Owner.Now());
         return;
     }
@@ -875,7 +883,7 @@ function UpdateHand()
         bEngaged = true;
         // Regripping starts at the retained physical position, never at the
         // forward stop. The completed rear stroke also survives a release.
-        StartX = X + Pull * ThrowScale;
+        StartX = X + Pull * StrokeScale();
         Motion.Begin(LocalHandPosition(), Owner.Now());
         return;
     }
@@ -898,7 +906,13 @@ function UpdateHand()
     if (EmptyPortLatched()) { Pull = Travel; return; }
     // Drift forward re-anchors, so only travel back from the forward stop counts.
     if (X > StartX) StartX = X;
-    Pull = FClamp((StartX - X) / ThrowScale, 0, Travel);
+    Stroke = StrokeScale();
+    // A hand past the rear stop re-anchors too, so the return is one stroke
+    // from wherever it turned round. Slow drift near the front is aiming.
+    if (StartX - X > Travel * Stroke) StartX = X + Travel * Stroke;
+    else if (!bPulledBack && StartX - X < Travel * Stroke * 0.2)
+        StartX = FMax(X, StartX - 4.0 * Bridge.WorldInfo.DeltaSeconds);
+    Pull = FClamp((StartX - X) / Stroke, 0, Travel);
     if (Pull <= Travel * ForwardLock) bOpenCued = false;
     if (!bPulledBack && Pull >= Travel * RearStop)
     {
@@ -906,7 +920,7 @@ function UpdateHand()
     }
     // Keep the fore-end on the tracked pull after the rear latch, too.
     // Adding the remaining travel here made a small movement snap it backward.
-    if (bPulledBack && (StartX - X) / ThrowScale <= Travel * ForwardLock) Pumped();
+    if (bPulledBack && (StartX - X) / Stroke <= Travel * ForwardLock) Pumped();
 }
 
 // The reload button can settle a spent pump on a full gun. Reuse the rear

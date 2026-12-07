@@ -28,6 +28,16 @@ var int StockLeverReloadRevision;
 var float AutoCycleAt, AutoCycleFrom;
 var VRLeverIntent PrimaryIntent;
 var float LeverSnap;
+// A flick, a regrip or X/A runs the whole owed cycle (UpdateAutomaticCycle).
+var bool bForcedCycle, bPrimaryHeld;
+var float ForcedUntil;
+// LEVER ACTION: FLICK. The gun hand's pitch between room-tracked samples:
+// a fast dip (Down degrees), then a fast return (Back).
+var quat FlickQ;
+var vector FlickAt;
+var float FlickTime, FlickDown, FlickPeak, FlickBack, FlickTurnAt, FlickOwedAt;
+var bool bFlickReady, bFlickReturning;
+var int FlickHand, FlickEpoch;
 
 function bool LeverAction() { return Cycle != None && Cycle.Bones[0] == 'RW_Finger_Lever'; }
 
@@ -38,6 +48,97 @@ static function bool PrimaryGripOnly(KFWeapon W)
     return W != None && (W.Class == class'KFWeap_Rifle_Winchester1894'
         || W.Class == class'KFWeap_Rifle_CenterfireMB464'
         || W.Class == class'KFWeap_Rifle_FrostShotgunAxe');
+}
+
+function bool FlickMode() { return Bridge.LeverMode == 0 && PrimaryGripOnly(Gun); }
+
+// A closing stroke is possible: open with a round to chamber.
+function bool OpenLoaded()
+{
+    return Gun != None && Gun.HasAmmo(0) && (bOpened || Amount > 0.05);
+}
+
+function ForceCycle()
+{
+    if (Gun == None || Runtime == None || bForcedCycle) return;
+    Runtime.bManualPumpPending = true;
+    bNeedsPump = true;
+    if (!bOpened) bOpenCued = false;
+    bCloseCued = false;
+    AutoCycleAt = 0;
+    bForcedCycle = true;
+    ForcedUntil = Owner.Now() + 4;
+}
+
+function ResetFlick()
+{
+    bFlickReady = false; bFlickReturning = false;
+    FlickDown = 0; FlickPeak = 0; FlickBack = 0;
+}
+
+// After super.Update. Taking the grip of an open, loaded lever gun closes it
+// in both modes, so a released lever can never lock the gun.
+function UpdateRelease()
+{
+    local bool bHeld;
+    bHeld = Runtime.PrimaryHand == GunHand && Owner.GripDown(GunHand);
+    if (bHeld && !bPrimaryHeld && !bForcedCycle && OpenLoaded() && InHand() && !bEngaged
+        && !(Owner.bActive && Owner.Gun == Gun)) ForceCycle();
+    bPrimaryHeld = bHeld;
+    if (!FlickMode() || bForcedCycle || Runtime.PrimaryHand != GunHand || !Owner.InputOwner.ContextValid()
+        || Owner.InputOwner.IsSelectorOpen(GunHand) || LockedOpen()
+        || !(Runtime.bManualPumpPending || OpenLoaded()))
+    { ResetFlick(); FlickOwedAt = 0; return; }
+    if (FlickOwedAt == 0) FlickOwedAt = Owner.Now();
+    // The kick's own wrist movement is not a flick.
+    if (Owner.Now() - FlickOwedAt < 0.15 || !Flicked()) return;
+    if (Gun.IsInState('Reloading') || (Owner.bActive && Owner.Gun == Gun))
+    {
+        // A flick ends a tube load with nothing in the loading hand.
+        if (Owner.bActive && Owner.Gun == Gun && (Owner.HandMode == 1 || Owner.HandMode == 4)) return;
+        if (!Owner.StopShellReloadForCycle(Gun)) return;
+    }
+    if (Runtime != None) ForceCycle();
+}
+
+function bool Flicked()
+{
+    local vector At, F;
+    local quat Q;
+    local float Time, DT, Rate, Side, Speed;
+    if ((Bridge.NativeValidMask & Bridge.NativeRoomMotionMask & (1 << GunHand)) == 0) { ResetFlick(); return false; }
+    Time = Owner.Now();
+    At = GunHand == 0 ? Bridge.NativeRoomLeftPosition : Bridge.NativeRoomRightPosition;
+    Q = QuatFromRotator(GunHand == 0 ? Bridge.NativeRoomLeftRotation : Bridge.NativeRoomRightRotation);
+    DT = Time - FlickTime;
+    if (bFlickReady && DT < 0.004) return false;
+    if (!bFlickReady || DT > 0.08 || FlickHand != GunHand || FlickEpoch != Bridge.NativeRoomSpaceEpoch)
+    {
+        ResetFlick();
+        bFlickReady = true; FlickHand = GunHand; FlickEpoch = Bridge.NativeRoomSpaceEpoch;
+        FlickQ = Q; FlickAt = At; FlickTime = Time;
+        return false;
+    }
+    // Turn in the hand's own frame: degrees per second up (+) / down (-), side.
+    F = QuatRotateVector(QuatInvert(FlickQ), QuatRotateVector(Q, vect(1,0,0)));
+    Rate = Asin(FClamp(F.Z, -1, 1)) * 180.0 / Pi / DT;
+    Side = Abs(Asin(FClamp(F.Y, -1, 1))) * 180.0 / Pi / DT;
+    Speed = VSize(At - FlickAt) / DT;
+    FlickQ = Q; FlickAt = At; FlickTime = Time;
+    // A swing or bash moves the whole hand; a flick turns the wrist.
+    if (Speed > 220) { ResetFlick(); bFlickReady = true; return false; }
+    if (!bFlickReturning)
+    {
+        if (Rate <= -120 && Side < -Rate * 0.8)
+        { FlickDown -= Rate * DT; FlickPeak = FMax(FlickPeak, -Rate); return false; }
+        if (FlickDown >= 14 && FlickPeak >= 260) { bFlickReturning = true; FlickTurnAt = Time; FlickPeak = 0; }
+        else { FlickDown = 0; FlickPeak = 0; return false; }
+    }
+    if (Time - FlickTurnAt > 0.3) { ResetFlick(); bFlickReady = true; return false; }
+    if (Rate > 60) { FlickBack += Rate * DT; FlickPeak = FMax(FlickPeak, Rate); }
+    if (FlickBack < FMax(8, FlickDown * 0.5) || FlickPeak < 160) return false;
+    ResetFlick();
+    return true;
 }
 
 // These levers are worked by the trigger hand.
@@ -178,6 +279,8 @@ function bool Bind(VRWeaponRuntime R, int Hand)
     bGripWasDown = (Bridge.NativeGripActiveMask & (1 << OffHand())) == 0 || Owner.GripDown(OffHand());
     bPrimaryGripWasDown = (Bridge.NativeGripActiveMask & (1 << GunHand)) == 0 || Owner.GripDown(GunHand);
     bPrimaryGripBlocked = false;
+    bForcedCycle = false; bPrimaryHeld = false;
+    ResetFlick(); FlickOwedAt = 0;
     bOpenCued = bOpened; bCloseCued = false;
     bWasCarry = Carried();
     Parts.Length = 0;
@@ -213,6 +316,7 @@ function bool Bind(VRWeaponRuntime R, int Hand)
 function Unbind()
 {
     AutoCycleAt = 0;
+    bForcedCycle = false;
     if (PrimaryIntent != None) PrimaryIntent.Reset();
     if (LeverHand != None) LeverHand.Cancel();
     bObservedStockLeverOpen = false;
@@ -332,7 +436,7 @@ function Update()
     // A paused automatic stroke resumes from its saved pose, not from an
     // old wall-clock origin after the opposite hand becomes busy again.
     if (Runtime == None || !Owner.InputOwner.ContextValid()
-        || !((Owner.Automatic(Runtime) && Runtime.AutomaticReload.Stage == 5)
+        || !(bForcedCycle || (Owner.Automatic(Runtime) && Runtime.AutomaticReload.Stage == 5)
             || (Runtime.bManualPumpPending && OtherHandOccupied() && InHand()))) AutoCycleAt = 0;
     super.Update();
     if (!bEngaged && PrimaryIntent != None && (Gun == None || Gun.IsInState('Reloading')
@@ -351,6 +455,7 @@ function Update()
         { Amount = Runtime.LeverCycleAmount; bOpened = Runtime.bLeverCycleOpen; }
         else SavePersistentState();
     }
+    if (Gun != None && Runtime != None && RequiresManualCycle() && PrimaryGripOnly(Gun)) UpdateRelease();
     // The fire clip is muted: keep its after-shot ring.
     if (RequiresManualCycle() && Gun != None && Gun.AmmoCount[0] < Before && ShotSound != None)
         Gun.PlayAkEvent(ShotSound, true, false, false, class'VRReloadAudio'.static.NearField(Bridge, PumpRest()));
@@ -389,10 +494,21 @@ function UpdateHand()
     // A button may finish only this owed cycle. Merely drawing another gun
     // or freeing its hand never starts or cancels automatic work.
     Other = Owner.InputOwner.Inventory.GetHeldForHand(OffHand());
+    if (bForcedCycle)
+    {
+        if (Owner.Now() > ForcedUntil || LockedOpen()) bForcedCycle = false;
+        else
+        {
+            if (Runtime.MechanismPending == 0) UpdateAutomaticCycle();
+            return;
+        }
+    }
     if (Runtime != None && Runtime.MechanismPending == 0 && bNeedsPump
         && (Owner.Automatic(Runtime) || OtherHandOccupied()))
     { UpdateAutomaticCycle(); return; }
     AutoCycleAt = 0;
+    // FLICK never takes hold of the lever (the bolts here keep their handles).
+    if (FlickMode()) { if (bEngaged) CancelHand(ActionHand); return; }
     bPrimaryGrip = Owner.GripDown(GunHand);
     if (!bPrimaryGrip) bPrimaryGripBlocked = false;
     bPrimaryEdge = bPrimaryGrip && !bPrimaryGripWasDown;
@@ -510,6 +626,7 @@ function UpdateAutomaticCycle()
     if (AutoCycleAt == 0) { AutoCycleAt = Owner.Now(); AutoCycleFrom = Amount; }
     Duration = FMax((Cycle.OpenTime - Cycle.StartTime)
         / FMax(Cycle.RefSeq.AnimSeq.RateScale, 0.01), 0.08);
+    if (bForcedCycle) Duration = FMin(Duration, 0.16);
     if (!bOpened)
     {
         Amount = FMin(1, AutoCycleFrom + (Owner.Now() - AutoCycleAt) / Duration);
@@ -520,6 +637,7 @@ function UpdateAutomaticCycle()
             {
                 PlayList(class'VRCycleCatalog'.default.Profiles[CycleProfile].Open, Contact());
                 PlayList(class'VRCycleCatalog'.default.Profiles[CycleProfile].Eject, Contact());
+                if (bForcedCycle) class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.LeverOpen, 3);
             }
             bOpenCued = true; bCloseCued = false;
         }
@@ -569,6 +687,7 @@ function Pumped()
     if (PrimaryIntent != None) PrimaryIntent.Reset();
     if (LeverHand != None) LeverHand.Cancel();
     bLiveEjectPending = false;
+    bForcedCycle = false;
     bOpened = false;
     bEngaged = false;
     Amount = 0;

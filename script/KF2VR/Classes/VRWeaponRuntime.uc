@@ -489,7 +489,15 @@ function StartAction(byte Mode, optional bool bStockReload)
             B.HandInventory.Input.Reloads.PrepareSecondaryFire(Item);
         Item.AltFireMode();
     }
-    else Item.StartFire(Mode);
+    else
+    {
+        // Sprint changes reach only primary-held guns (VRHandInventory
+        // .SetSprinting). A support-carried gun left in WeaponSprinting would
+        // otherwise refuse every reload request.
+        if (Mode == class'KFWeapon'.const.RELOAD_FIREMODE && Item.IsInState('WeaponSprinting')
+            && Item.CanReload()) Item.SetWeaponSprint(false);
+        Item.StartFire(Mode);
+    }
     // Secondary reloads inherit Reloading but own their own ammo amounts.
     // Primary chamber retention and magazine hand-back must not resize them.
     bPrimaryReload = Item.IsInState('Reloading') && !Item.IsInState('AltReloading');

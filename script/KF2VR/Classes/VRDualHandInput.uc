@@ -1783,6 +1783,8 @@ function DispatchReload(VRWeaponRuntime R, int Hand)
         `log("KF2VR_RELOAD_PRESS hand=" $ Hand @ "button=" $ (Hand == 0 ? "X" : "A") @ "weapon=" $ R.Item.Class
             @ "primary=" $ R.PrimaryHand @ "support=" $ R.SupportHand @ "ammo=" $ R.Item.AmmoCount[0]
             @ "session=" $ ((Reloads != None && Reloads.bActive) ? string(Reloads.Gun.Class) : "none"));
+    // An open lever is always finished by the button before it reloads.
+    if (Reloads != None && Reloads.FinishOpenLever(R)) return;
     if (Reloads != None && Reloads.TryAutomaticReload(R, Hand)) return;
     if (!QueueAuthoredReload(R, Hand) && (Reloads == None
         || ((Reloads.Brawlers == None || !Reloads.Brawlers.TryBegin(R, Hand))

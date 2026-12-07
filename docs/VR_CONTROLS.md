@@ -753,7 +753,13 @@ Moving the hand away keeps the rest; letting go drops or returns them as any
 carried ammo. **RELOAD VIBRATION** (0-200%, default 100%) scales every action
 and reload pulse: a spent pump or lever ticks twice in the hand that works it, an
 empty trigger buzzes, and a stroke that chambers a round feels strong while an
-empty one is weak. A lever moved past 60% of its throw finishes the stroke itself.
+empty one is weak. **PUMP STROKE** (30-100%, default 50%) is the share of the
+fore-end's travel your hand must move. **BELT RELOAD** (default OFF) feeds an MB500
+or Dragonsbreath that still holds a shell while its loading port is at the ammo
+pouch; an empty gun's first shell is loaded by hand and pumped. **LEVER ACTION**:
+**FLICK** (default) cycles the Winchester, SPX and Frost Fang with a quick
+down-and-back wrist flick of the gun hand; **LEVER** works the lever itself, which
+finishes a stroke past 60%. Regripping an open, loaded lever gun or X/A closes it.
 With free-hand physical reloads, the .500, Buckshot and Rhino open without
 automatically emptying. Tilt backward to eject; no extractor-stem tap or target
 circle is required. Stock animation timers stay paused through physical phases.

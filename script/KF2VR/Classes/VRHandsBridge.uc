@@ -568,6 +568,12 @@ var config int ShellsPerGrab;
 // import config defaults, so an unset value (flag off) reads as 100%.
 var config float ReloadVibration;
 var config bool bReloadVibrationSet;
+// PUMP STROKE: share (0.3..1) of the fore-end travel the hand must move; unset
+// (0) is the default 50%. BELT RELOAD: a pump's port at the pouch feeds shells.
+// LEVER ACTION: 0 FLICK (default), 1 LEVER.
+var config float PumpStroke;
+var config bool bBeltReload;
+var config int LeverMode;
 // Per-weapon sight references converge the shot direction at 20m. Profiles
 // with no iron/optical aiming convention explicitly retain literal bore aim.
 var config bool bSightLineConvergence;
@@ -698,6 +704,8 @@ simulated function QueueHandHaptic(int Mask, float Strength, float Duration)
     }
     NativeHandHapticMask = NativeHandHapticMask | Mask;
 }
+
+static function float PumpStrokeShare(float Saved) { return Saved > 0 ? FClamp(Saved, 0.3, 1) : 0.5; }
 
 simulated function float ReloadHapticScale()
 {
@@ -1453,7 +1461,8 @@ simulated function CopyPreferencesTo(class<VRHandsBridge> To)
     To.default.bEmptyTriggerReloads = bEmptyTriggerReloads;
     To.default.bUnlockDeferredReloads = bUnlockDeferredReloads;
     To.default.ShellsPerGrab = ShellsPerGrab; To.default.ReloadVibration = ReloadVibration;
-    To.default.bReloadVibrationSet = bReloadVibrationSet;
+    To.default.bReloadVibrationSet = bReloadVibrationSet; To.default.PumpStroke = PumpStroke;
+    To.default.bBeltReload = bBeltReload; To.default.LeverMode = LeverMode;
     To.default.bSightLineConvergence = bSightLineConvergence; To.default.bSightPointAim = bSightPointAim;
     To.default.BodySlotOffsets = BodySlotOffsets; To.default.BodyHolsterOffsets = BodyHolsterOffsets;
     To.default.AmmoPouchAdjustment = AmmoPouchAdjustment; To.default.SelectorFavorites = SelectorFavorites;
@@ -1564,7 +1573,8 @@ static function CopyDefaultPreferencesTo(class<VRHandsBridge> To)
     To.default.bEmptyTriggerReloads = default.bEmptyTriggerReloads;
     To.default.bUnlockDeferredReloads = default.bUnlockDeferredReloads;
     To.default.ShellsPerGrab = default.ShellsPerGrab; To.default.ReloadVibration = default.ReloadVibration;
-    To.default.bReloadVibrationSet = default.bReloadVibrationSet;
+    To.default.bReloadVibrationSet = default.bReloadVibrationSet; To.default.PumpStroke = default.PumpStroke;
+    To.default.bBeltReload = default.bBeltReload; To.default.LeverMode = default.LeverMode;
     To.default.bSightLineConvergence = default.bSightLineConvergence;
     To.default.bSightPointAim = default.bSightPointAim; To.default.BodySlotOffsets = default.BodySlotOffsets;
     To.default.BodyHolsterOffsets = default.BodyHolsterOffsets;
