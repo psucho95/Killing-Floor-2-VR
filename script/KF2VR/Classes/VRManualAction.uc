@@ -31,13 +31,12 @@ var float LeverSnap;
 // A flick, a regrip or X/A runs the whole owed cycle (UpdateAutomaticCycle).
 var bool bForcedCycle, bPrimaryHeld;
 var float ForcedUntil;
-// LEVER ACTION: FLICK. The gun hand's pitch between room-tracked samples:
-// a fast dip (Down degrees), then a fast return (Back).
-var quat FlickQ;
-var vector FlickAt;
-var float FlickTime, FlickDown, FlickPeak, FlickBack, FlickTurnAt, FlickOwedAt;
-var bool bFlickReady, bFlickReturning;
-var int FlickHand, FlickEpoch;
+// LEVER ACTION: FLICK. The gun hand's recent room-tracked turns: a dip of
+// FlickDegrees within FlickWindow, however fast, works the lever.
+var quat FlickQ[48];
+var float FlickAt[48];
+var float FlickTime, FlickOwedAt, FlickDegrees, FlickWindow;
+var int FlickHand, FlickEpoch, FlickCount;
 
 function bool LeverAction() { return Cycle != None && Cycle.Bones[0] == 'RW_Finger_Lever'; }
 
@@ -72,8 +71,7 @@ function ForceCycle()
 
 function ResetFlick()
 {
-    bFlickReady = false; bFlickReturning = false;
-    FlickDown = 0; FlickPeak = 0; FlickBack = 0;
+    FlickCount = 0;
 }
 
 // After super.Update. Taking the grip of an open, loaded lever gun closes it
@@ -90,11 +88,13 @@ function UpdateRelease()
         || !(Runtime.bManualPumpPending || OpenLoaded()))
     { ResetFlick(); FlickOwedAt = 0; return; }
     if (FlickOwedAt == 0) FlickOwedAt = Owner.Now();
-    // The kick's own wrist movement is not a flick.
-    if (Owner.Now() - FlickOwedAt < 0.15 || !Flicked()) return;
+    // The trigger squeeze itself is not a flick.
+    if (Owner.Now() - FlickOwedAt < 0.05 || !Flicked()) return;
     if (Gun.IsInState('Reloading') || (Owner.bActive && Owner.Gun == Gun))
     {
-        // A flick ends a tube load with nothing in the loading hand.
+        // A flick ends a tube load only with the loading hand back on the
+        // fore-end: tilting the gun to load it is not a flick.
+        if (Runtime.SupportHand != OffHand()) return;
         if (Owner.bActive && Owner.Gun == Gun && (Owner.HandMode == 1 || Owner.HandMode == 4)) return;
         if (!Owner.StopShellReloadForCycle(Gun)) return;
     }
@@ -103,42 +103,34 @@ function UpdateRelease()
 
 function bool Flicked()
 {
-    local vector At, F;
+    local vector F;
     local quat Q;
-    local float Time, DT, Rate, Side, Speed;
+    local float Time;
+    local int I, Slot;
     if ((Bridge.NativeValidMask & Bridge.NativeRoomMotionMask & (1 << GunHand)) == 0) { ResetFlick(); return false; }
     Time = Owner.Now();
-    At = GunHand == 0 ? Bridge.NativeRoomLeftPosition : Bridge.NativeRoomRightPosition;
     Q = QuatFromRotator(GunHand == 0 ? Bridge.NativeRoomLeftRotation : Bridge.NativeRoomRightRotation);
-    DT = Time - FlickTime;
-    if (bFlickReady && DT < 0.004) return false;
-    if (!bFlickReady || DT > 0.08 || FlickHand != GunHand || FlickEpoch != Bridge.NativeRoomSpaceEpoch)
+    // A recenter, the other hand or a long gap starts over; speed never does.
+    if (Time - FlickTime > 0.2 || FlickHand != GunHand || FlickEpoch != Bridge.NativeRoomSpaceEpoch) ResetFlick();
+    FlickHand = GunHand; FlickEpoch = Bridge.NativeRoomSpaceEpoch;
+    for (I = 1; I <= Min(FlickCount, ArrayCount(FlickQ)); ++I)
     {
-        ResetFlick();
-        bFlickReady = true; FlickHand = GunHand; FlickEpoch = Bridge.NativeRoomSpaceEpoch;
-        FlickQ = Q; FlickAt = At; FlickTime = Time;
-        return false;
+        Slot = (FlickCount - I) % ArrayCount(FlickQ);
+        if (Time - FlickAt[Slot] > FlickWindow) break;
+        // Degrees the hand now points below that sample, in its own frame.
+        F = QuatRotateVector(QuatInvert(FlickQ[Slot]), QuatRotateVector(Q, vect(1,0,0)));
+        if (-F.Z >= Sin(FlickDegrees * Pi / 180.0) && Abs(F.Y) < -F.Z * 1.5)
+        { ResetFlick(); return true; }
     }
-    // Turn in the hand's own frame: degrees per second up (+) / down (-), side.
-    F = QuatRotateVector(QuatInvert(FlickQ), QuatRotateVector(Q, vect(1,0,0)));
-    Rate = Asin(FClamp(F.Z, -1, 1)) * 180.0 / Pi / DT;
-    Side = Abs(Asin(FClamp(F.Y, -1, 1))) * 180.0 / Pi / DT;
-    Speed = VSize(At - FlickAt) / DT;
-    FlickQ = Q; FlickAt = At; FlickTime = Time;
-    // A swing or bash moves the whole hand; a flick turns the wrist.
-    if (Speed > 220) { ResetFlick(); bFlickReady = true; return false; }
-    if (!bFlickReturning)
+    // At most one sample per 8 ms, so the ring always spans the window.
+    if (FlickCount == 0 || Time - FlickAt[(FlickCount - 1) % ArrayCount(FlickQ)] >= 0.008)
     {
-        if (Rate <= -120 && Side < -Rate * 0.8)
-        { FlickDown -= Rate * DT; FlickPeak = FMax(FlickPeak, -Rate); return false; }
-        if (FlickDown >= 14 && FlickPeak >= 260) { bFlickReturning = true; FlickTurnAt = Time; FlickPeak = 0; }
-        else { FlickDown = 0; FlickPeak = 0; return false; }
+        Slot = FlickCount % ArrayCount(FlickQ);
+        FlickQ[Slot] = Q; FlickAt[Slot] = Time;
+        ++FlickCount;
     }
-    if (Time - FlickTurnAt > 0.3) { ResetFlick(); bFlickReady = true; return false; }
-    if (Rate > 60) { FlickBack += Rate * DT; FlickPeak = FMax(FlickPeak, Rate); }
-    if (FlickBack < FMax(8, FlickDown * 0.5) || FlickPeak < 160) return false;
-    ResetFlick();
-    return true;
+    FlickTime = Time;
+    return false;
 }
 
 // These levers are worked by the trigger hand.
@@ -521,7 +513,7 @@ function UpdateHand()
     {
         if (PrimaryIntent == None) PrimaryIntent = new(self) class'VRLeverIntent';
         if (!PrimaryIntent.Step(Bridge, Runtime, Cycle, GunHand, Amount, bOpened ? -1 : 1,
-            bOpened ? CloseStop() : OpenStop(), GunScale(), Owner.Now(), Proposed)) return;
+            bOpened ? CloseStop() : OpenStop(), GunScale(), Owner.Now(), Proposed, 8)) return;
         SupportRootOffset = PrimaryIntent.RootOffset;
         SupportRootRotation = PrimaryIntent.RootRotation;
         ActionRevision = Runtime.OwnershipRevision;
@@ -621,12 +613,17 @@ function UpdateAutomaticCycle()
 {
     local float Duration;
     if (Cycle == None || !bNeedsPump) return;
-    if (LeverHand != None) LeverHand.Cancel();
+    if (LeverHand != None && !bForcedCycle) LeverHand.Cancel();
     bEngaged = false; Motion.Reset(); ActionHand = GunHand;
-    if (AutoCycleAt == 0) { AutoCycleAt = Owner.Now(); AutoCycleFrom = Amount; }
+    if (AutoCycleAt == 0)
+    {
+        AutoCycleAt = Owner.Now(); AutoCycleFrom = Amount;
+        // The trigger hand rides the lever through the stroke.
+        if (bForcedCycle && Runtime.PrimaryHand == GunHand) BeginLeverHand();
+    }
     Duration = FMax((Cycle.OpenTime - Cycle.StartTime)
         / FMax(Cycle.RefSeq.AnimSeq.RateScale, 0.01), 0.08);
-    if (bForcedCycle) Duration = FMin(Duration, 0.16);
+    if (bForcedCycle) Duration = FMin(Duration, 0.2);
     if (!bOpened)
     {
         Amount = FMin(1, AutoCycleFrom + (Owner.Now() - AutoCycleAt) / Duration);
@@ -741,11 +738,14 @@ function PlaceVisuals()
     bHolding = true;
     Gun.MySkelMesh.ForceSkelUpdate();
     Gun.MySkelMesh.ForceUpdate(true);
-    if (LeverHand != None) LeverHand.Place(Cycle, Amount, RootPos(), RootQ(), GunScale(), bEngaged);
+    if (LeverHand != None) LeverHand.Place(Cycle, Amount, RootPos(), RootQ(), GunScale(),
+        bEngaged || (bForcedCycle && Runtime.PrimaryHand == GunHand));
 }
 
 defaultproperties
 {
     Radius=12
     LeverSnap=0.6
+    FlickDegrees=14
+    FlickWindow=0.35
 }

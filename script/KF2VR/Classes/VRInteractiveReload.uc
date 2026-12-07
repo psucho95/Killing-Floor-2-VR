@@ -291,6 +291,8 @@ var VRLeverHand LeverHand;
 var array<SkelControlSingleBone> LeverControls;
 var byte LeverHold;
 var bool bLeverEngaged;
+// Drawn travel of a lever stage finished without a hand (CompleteLeverStage).
+var float LeverDrawAt, LeverDrawFrom;
 var int LeverActionHand, LeverActionRevision;
 var bool bLeverPrimaryGripBlocked;
 var vector LeverSupportRootOffset;
@@ -4700,7 +4702,7 @@ function Begin(VRWeaponRuntime R, int Hand, optional bool bEmptyEject, optional 
         RackPull = RestRackPull();
         SetRackPull(RackPull);
     }
-    LeverHold = 0; bLeverEngaged = false;
+    LeverHold = 0; bLeverEngaged = false; LeverDrawAt = 0;
     if (bShells && class'VRPumpCatalog'.static.IsLever(Gun) && Left(string(InsertAnim), 17) ~= "Reload_Open_Shell")
     {
         if (!BindLever()) { RejectSession("lever-control"); return; }
@@ -6659,18 +6661,26 @@ function PlaceLever()
     local int I;
     local vector P;
     local quat Q;
+    local float Drawn;
+    local bool bRide;
     if (LeverPath == None) return;
+    Drawn = LeverPath.Amount;
+    if (LeverDrawAt > 0)
+    {
+        if (bLeverEngaged || Now() - LeverDrawAt >= 0.22) LeverDrawAt = 0;
+        else { bRide = true; Drawn = Lerp(LeverDrawFrom, LeverPath.Amount, FClamp((Now() - LeverDrawAt) / 0.22, 0, 1)); }
+    }
     for (I = 0; I < LeverControls.Length; ++I)
     {
-        LeverPath.PoseAt(LeverPath.Amount, I, P, Q);
+        LeverPath.PoseAt(Drawn, I, P, Q);
         LeverControls[I].BoneTranslation = RootLocation(P);
         LeverControls[I].BoneRotation = QuatToRotator(RootQuat(Q));
         LeverControls[I].SetSkelControlStrength(1, 0);
     }
     Gun.MySkelMesh.ForceSkelUpdate();
-    if (LeverHand != None) LeverHand.Place(LeverPath, LeverPath.Amount,
+    if (LeverHand != None) LeverHand.Place(LeverPath, Drawn,
         RootLocation(vect(0,0,0)), RootQuat(QuatFromRotator(rot(0,0,0))), GunScale(),
-        bLeverEngaged && InputOwner.ContextValid() && StillValid());
+        (bLeverEngaged || bRide) && InputOwner.ContextValid() && StillValid());
 }
 
 function bool FlickLever()
@@ -6684,6 +6694,7 @@ function CompleteLeverStage()
     local vector P;
     if (LeverPath == None || LeverHold == 0) return;
     P = RootLocation(LeverPath.ContactLocal(LeverPath.Amount));
+    LeverDrawFrom = LeverPath.Amount; LeverDrawAt = Now();
     if (LeverHold == 1)
     {
         LeverPath.Amount = 1; Runtime.LeverCycleAmount = 1; Runtime.bLeverCycleOpen = true;
@@ -6698,8 +6709,14 @@ function CompleteLeverStage()
         if (ManualAction != None) ManualAction.ReloadCompleted(Gun);
         class'VRMechanismHaptics'.static.Emit(Bridge, class'VRMechanismHaptics'.const.Chambered, 3);
     }
-    PlaceLever();
     LeverHold = 0; CancelLeverGrip(true);
+    // Finished at once, drawn as a stroke with the trigger hand on the lever.
+    if (Runtime.PrimaryHand == GunHand)
+    {
+        if (LeverHand == None) LeverHand = new(self) class'VRLeverHand';
+        LeverHand.Begin(Bridge, Runtime, LeverPath, GunHand);
+    }
+    PlaceLever();
     ResumeStock();
 }
 
