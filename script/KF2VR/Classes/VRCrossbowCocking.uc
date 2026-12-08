@@ -114,7 +114,7 @@ function Place()
     // Pose the complete original mechanism. Stock timers stay paused under
     // VRInteractiveReload; posing executes no notify.
     if (LiveNode.AnimSeqName != Owner.InsertAnim) LiveNode.SetAnim(Owner.InsertAnim);
-    LiveNode.SetPosition(Owner.InsertTime + (Owner.InsertEndTime - Owner.InsertTime) * Fraction, false);
+    LiveNode.SetPosition(Owner.DrawInsertTime + (Owner.InsertEndTime - Owner.DrawInsertTime) * Fraction, false);
     LiveNode.bPlaying = false;
     bPosed = true;
     Gun.MySkelMesh.ForceSkelUpdate(); Gun.MySkelMesh.ForceUpdate(true);

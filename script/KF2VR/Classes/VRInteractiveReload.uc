@@ -145,6 +145,8 @@ var quat SeatLocalQ, EntryLocalQ;
 var bool bSeatFromIdle;
 var name InsertAnim;
 var float InsertTime, InsertEndTime, AmmoCarryTime;
+// Where a draw insert's string starts to move in its clip (VRCrossbowCocking).
+var float DrawInsertTime;
 var name InsertTrack;
 var bool bInsertSampled;
 // Cached stock insertion curve, sampled once per reload clip with notifies off.
@@ -3308,12 +3310,21 @@ function bool SampleInsert(name Anim)
         && (Anim == 'Reload_Open_Shell' || Anim == 'Reload_Open_Shell_Elite')) TrimApproach(6);
     // Every sampled seat is entered from at most 12 UU out (most clips are
     // 8-12). Farther is the stock hand still carrying it in, as the FAMAS's
-    // empty clip does from 20 UU below the well. A draw insert keeps its
-    // whole stroke (R63: the bolt pushes the string all the way back), and a
-    // bolt let go finishes the draw by itself only past half of it.
+    // empty clip does from 20 UU below the well. A draw insert (R63) shows
+    // the string's whole draw from DrawInsertTime over that same short push:
+    // its stock stroke is 44 UU from a rail mouth 80 UU out, past arm's reach.
     if (MagazineProfileIndex >= 0 && class'VRReloadCatalog'.default.Profiles[MagazineProfileIndex].DrawBone != '')
-        InsertGuide.ReleaseFraction = 0.5;
-    else TrimApproach(12);
+    {
+        DrawInsertTime = InsertTime;
+        // Only the bolt's nose direction matters, and one brought near its
+        // seat from any side snaps on and draws the string, as at a bow.
+        InsertGuide.bAxialOnly = true;
+        InsertGuide.AmmoAxis = PropLongAxis();
+        InsertGuide.CaptureDot = 0.76604444;
+        InsertGuide.NockRadius = 10 * MagnetScale() / GunScale();
+        InsertGuide.NockDot = InsertGuide.CaptureDot;
+    }
+    TrimApproach(12);
     // SampleInsert resets the guide for each slot/clip. Restore cylindrical
     // shell roll policy in the prop's own frame, including later shotgun slots.
     if (class'VRBreakAction'.static.HingedShell(Gun) || Gun.Class == class'KFWeap_HRG_BallisticBouncer'
